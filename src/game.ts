@@ -2,6 +2,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { SoundEffects } from './audio';
 import { ArenaBackdropHandle, buildArenaBackdrop } from './background';
+import { BossTower } from './boss';
+import { BOSS_PHYSICS_CONFIG } from './bossTowerTypes';
 import { TOTAL_LEVELS } from './levels';
 import { ShatterParticleSystem } from './particles';
 import { GameSettings, SettingsUI } from './settings';
@@ -26,6 +28,31 @@ const MAX_CHARGE_SECONDS = 1.5;
 const MIN_LAUNCH_SPEED = 18;
 const MAX_LAUNCH_SPEED = 56;
 const RELOAD_DELAY = 0.22;
+
+/** Boss Level comes after the regular levels. */
+const BOSS_LEVEL = TOTAL_LEVELS + 1;
+/** Fraction of tower blocks that must be knocked down (eval_tower.mjs criteria) to defeat the boss. */
+const BOSS_WIN_FRACTION = 0.65;
+const BOSS_POINTS_PER_BLOCK = 20;
+const BOSS_DEFEAT_BONUS = 2000;
+
+interface CameraPose {
+  fov: number;
+  position: THREE.Vector3;
+  lookAt: THREE.Vector3;
+}
+
+// Both poses are fixed behind the stationary slingshot; the boss pose pulls back and tilts up to frame the 33 m tower.
+const LEVEL_CAMERA: CameraPose = {
+  fov: 52,
+  position: new THREE.Vector3(0, 3.35, 6.0),
+  lookAt: new THREE.Vector3(0, 2.65, -24),
+};
+const BOSS_CAMERA: CameraPose = {
+  fov: 70,
+  position: new THREE.Vector3(0, 3.6, 9.5),
+  lookAt: new THREE.Vector3(0, 9.5, -24),
+};
 
 export class SlingshotGame {
   private readonly renderer: THREE.WebGLRenderer;
@@ -53,6 +80,17 @@ export class SlingshotGame {
   });
   private nextProjectileId = 1;
   private lastScoredShotId = 0;
+
+  // Boss Level state
+  private boss: BossTower | null = null;
+  private bossDefeated = false;
+  private bossShots = 0;
+  private readonly bossProjectileGeo = new THREE.SphereGeometry(BOSS_PHYSICS_CONFIG.projectileRadius, 20, 20);
+  private readonly bossProjectileMat = new THREE.MeshStandardMaterial({
+    color: 0x1f2937,
+    roughness: 0.32,
+    metalness: 0.9,
+  });
 
   // Aiming & Z-draw charge state
   private isAiming = false;
@@ -87,6 +125,7 @@ export class SlingshotGame {
   private readonly scoreEl: HTMLElement;
   private readonly levelEl: HTMLElement;
   private readonly targetsEl: HTMLElement;
+  private readonly targetsLabelEl: HTMLElement;
   private readonly streakEl: HTMLElement;
   private readonly chargePanelEl: HTMLElement;
   private readonly chargeFillEl: HTMLElement;
@@ -98,6 +137,7 @@ export class SlingshotGame {
     this.scoreEl = document.getElementById('score-value')!;
     this.levelEl = document.getElementById('level-value')!;
     this.targetsEl = document.getElementById('targets-value')!;
+    this.targetsLabelEl = document.getElementById('targets-label')!;
     this.streakEl = document.getElementById('streak-value')!;
     this.chargePanelEl = document.getElementById('charge-panel')!;
     this.chargeFillEl = document.getElementById('charge-fill')!;
@@ -119,8 +159,7 @@ export class SlingshotGame {
     this.scene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 340);
-    this.camera.position.set(0, 3.35, 6.0);
-    this.camera.lookAt(0, 2.65, -24);
+    this.applyCameraPose(LEVEL_CAMERA);
 
     // Rapier 3D Physics World
     this.world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
@@ -143,6 +182,13 @@ export class SlingshotGame {
 
     this.bindEvents();
     this.startNewGame();
+  }
+
+  private applyCameraPose(pose: CameraPose): void {
+    this.camera.fov = pose.fov;
+    this.camera.position.copy(pose.position);
+    this.camera.lookAt(pose.lookAt);
+    this.camera.updateProjectionMatrix();
   }
 
   private applySettings(settings: GameSettings): void {
@@ -333,7 +379,16 @@ export class SlingshotGame {
   }
 
   private spawnProjectile(origin: THREE.Vector3, velocity: THREE.Vector3): void {
-    const mesh = new THREE.Mesh(this.projectileGeo, this.projectileMat);
+    // Boss Level fires the heavier iron shot used by eval_tower.mjs so the tower can actually be toppled
+    const inBoss = this.boss !== null;
+    const radius = inBoss ? BOSS_PHYSICS_CONFIG.projectileRadius : PROJECTILE_RADIUS;
+    const density = inBoss ? BOSS_PHYSICS_CONFIG.projectileDensity : 3.2;
+    if (inBoss) this.bossShots++;
+
+    const mesh = new THREE.Mesh(
+      inBoss ? this.bossProjectileGeo : this.projectileGeo,
+      inBoss ? this.bossProjectileMat : this.projectileMat
+    );
     mesh.position.copy(origin);
     mesh.castShadow = true;
     this.scene.add(mesh);
@@ -346,10 +401,10 @@ export class SlingshotGame {
       .setCcdEnabled(true);
     const body = this.world.createRigidBody(bodyDesc);
 
-    const colliderDesc = RAPIER.ColliderDesc.ball(PROJECTILE_RADIUS)
-      .setRestitution(0.52)
+    const colliderDesc = RAPIER.ColliderDesc.ball(radius)
+      .setRestitution(inBoss ? 0.35 : 0.52)
       .setFriction(0.45)
-      .setDensity(3.2)
+      .setDensity(density)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
     const collider = this.world.createCollider(colliderDesc, body);
 
@@ -433,12 +488,56 @@ export class SlingshotGame {
           this.showBanner(`Level ${nextDef.level}: ${nextDef.name}`, 1800);
         }, 1600);
       } else {
-        this.showBanner(`All ${TOTAL_LEVELS} Levels Cleared! Score: ${this.score}`, 2800);
+        this.showBanner(`Level ${this.level} Cleared! The Boss awaits...`, 1800);
         this.levelAdvanceTimer = window.setTimeout(() => {
           this.levelAdvanceTimer = null;
-          this.startNewGame();
-        }, 3000);
+          this.enterBossLevel();
+        }, 2000);
       }
+    }
+  }
+
+  private enterBossLevel(): void {
+    this.cancelAim();
+    this.clearProjectiles();
+    this.particles.clear();
+    this.targets.clear();
+    this.disposeBoss();
+
+    this.level = BOSS_LEVEL;
+    this.bossDefeated = false;
+    this.bossShots = 0;
+    this.boss = new BossTower(this.scene, this.world);
+    this.applyCameraPose(BOSS_CAMERA);
+    this.updateStatsHud();
+    this.showBanner(`Boss Level: ${this.boss.definition.name}`, 2400);
+  }
+
+  private disposeBoss(): void {
+    if (this.boss) {
+      this.boss.dispose();
+      this.boss = null;
+    }
+  }
+
+  private updateBoss(): void {
+    if (!this.boss) return;
+    const newlyKnocked = this.boss.update();
+    if (newlyKnocked > 0 && !this.bossDefeated) {
+      this.score += newlyKnocked * BOSS_POINTS_PER_BLOCK;
+      this.updateStatsHud();
+    }
+
+    if (!this.bossDefeated && this.boss.getKnockedFraction() >= BOSS_WIN_FRACTION) {
+      this.bossDefeated = true;
+      this.score += BOSS_DEFEAT_BONUS;
+      this.updateStatsHud();
+      this.audio.playWaveClear();
+      this.showBanner(`Boss Toppled in ${this.bossShots} shot${this.bossShots === 1 ? '' : 's'}! Score: ${this.score}`, 4200);
+      this.levelAdvanceTimer = window.setTimeout(() => {
+        this.levelAdvanceTimer = null;
+        this.startNewGame();
+      }, 6500);
     }
   }
 
@@ -502,6 +601,9 @@ export class SlingshotGame {
 
     // Swept safety check so max-speed shots never miss thin disks
     this.checkSweptTargetHits();
+
+    // Boss tower: sync blocks, track knockdowns, and check the win condition
+    this.updateBoss();
 
     // Sync projectile visuals & clean up expired shots
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -583,8 +685,16 @@ export class SlingshotGame {
 
   private updateStatsHud(): void {
     this.scoreEl.textContent = String(this.score);
-    this.levelEl.textContent = `${this.level} / ${TOTAL_LEVELS}`;
-    this.targetsEl.textContent = `${this.targets.getRemainingCount()} / ${this.targets.getTotalCount()}`;
+    if (this.boss) {
+      this.levelEl.textContent = 'BOSS';
+      this.targetsLabelEl.textContent = 'TOWER DOWN';
+      const pct = Math.round(this.boss.getKnockedFraction() * 100);
+      this.targetsEl.textContent = `${pct}% / ${Math.round(BOSS_WIN_FRACTION * 100)}%`;
+    } else {
+      this.levelEl.textContent = `${this.level} / ${TOTAL_LEVELS}`;
+      this.targetsLabelEl.textContent = 'TARGETS';
+      this.targetsEl.textContent = `${this.targets.getRemainingCount()} / ${this.targets.getTotalCount()}`;
+    }
     this.streakEl.textContent = String(this.streak);
   }
 
@@ -613,6 +723,9 @@ export class SlingshotGame {
     this.isRebounding = false;
     this.clearProjectiles();
     this.particles.clear();
+    this.disposeBoss();
+    this.bossDefeated = false;
+    this.applyCameraPose(LEVEL_CAMERA);
 
     this.score = 0;
     this.level = 1;
@@ -621,6 +734,14 @@ export class SlingshotGame {
     this.reloadTimer = 0;
     this.slingshot.setAmmoLoaded(true);
     this.slingshot.updatePouchVisual(this.slingshot.restPouchPos, 0, false);
+
+    // `?boss` in the URL jumps straight to the Boss Level
+    if (new URLSearchParams(window.location.search).has('boss')) {
+      this.targets.clear();
+      this.enterBossLevel();
+      this.updateChargeHud();
+      return;
+    }
 
     const def = this.targets.spawnLevel(this.level);
     this.updateStatsHud();
