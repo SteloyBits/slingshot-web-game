@@ -2,11 +2,9 @@
 
 A browser 3D physics slingshot game built with **Vite**, **Three.js**, and **Rapier3D** (`@dimforge/rapier3d-compat`).
 
-## Play Online
+## Deploy Online (Vercel)
 
-Once GitHub Pages is enabled for this repository (**Settings → Pages → Build and deployment → Source: GitHub Actions**), every push to `main` automatically deploys to:
-
-- `https://steloybits.github.io/slingshot-web-game/`
+Import `SteloyBits/slingshot-web-game` on [Vercel](https://vercel.com/new) — `vercel.json` is preconfigured for Vite (`npm run build` → `dist/`) with security and asset-caching headers. Every push to `main` deploys automatically.
 
 ## Controls
 
