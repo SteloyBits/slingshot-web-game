@@ -2,7 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="A 3D browser slingshot range game built with Three.js and Rapier physics featuring shattering disk targets and a 90-block physics Boss Tower."
+    />
+    <meta name="theme-color" content="#101827" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23101827'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%23dc2626'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%23f8fafc'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%23facc15'/%3E%3C/svg%3E"
+    />
     <title>3D Slingshot Range</title>
   </head>
   <body>
@@ -48,7 +58,10 @@
           <span class="dot">&bull;</span>
           <span><strong>Release</strong> to fire</span>
         </div>
-        <button id="reset-btn" class="reset-btn" type="button">Reset Range</button>
+        <div class="hud-actions">
+          <button id="boss-btn" class="reset-btn boss-btn" type="button">Boss Level</button>
+          <button id="reset-btn" class="reset-btn" type="button">Reset Range</button>
+        </div>
       </div>
     </div>
 

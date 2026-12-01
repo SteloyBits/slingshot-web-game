@@ -15,9 +15,14 @@ const KNOCK_DROP = 0.75;
 interface BossBlock {
   mesh: THREE.Mesh;
   body: RAPIER.RigidBody;
+  halfExtents: THREE.Vector3;
   initialPos: THREE.Vector3;
   initialQuat: THREE.Quaternion;
   knocked: boolean;
+}
+
+function getSafeMaterialPhysics(kind: TowerMaterial) {
+  return Object.hasOwn(TOWER_MATERIALS, kind) ? TOWER_MATERIALS[kind] : TOWER_MATERIALS.stone;
 }
 
 export class BossTower {
@@ -25,10 +30,16 @@ export class BossTower {
   private readonly group = new THREE.Group();
   private readonly blocks: BossBlock[] = [];
   private readonly plinthBody: RAPIER.RigidBody;
+  private readonly plinthMat: THREE.MeshStandardMaterial;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials = new Map<TowerMaterial, THREE.MeshStandardMaterial>();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpInvQuat = new THREE.Quaternion();
+  private readonly tmpLocalA = new THREE.Vector3();
+  private readonly tmpLocalB = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
   private knockedCount = 0;
+  private disposed = false;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -56,8 +67,8 @@ export class BossTower {
 
     const plinthGeo = new THREE.BoxGeometry(hx * 2, PLINTH_HEIGHT, hz * 2);
     this.geometries.push(plinthGeo);
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x5b6472, roughness: 0.92, metalness: 0.05 });
-    const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+    this.plinthMat = new THREE.MeshStandardMaterial({ color: 0x5b6472, roughness: 0.92, metalness: 0.05 });
+    const plinthMesh = new THREE.Mesh(plinthGeo, this.plinthMat);
     plinthMesh.position.set(cx, PLINTH_HEIGHT / 2, cz);
     plinthMesh.receiveShadow = true;
     this.group.add(plinthMesh);
@@ -72,7 +83,7 @@ export class BossTower {
 
     // Dynamic tower blocks with the same material physics and damping as eval_tower.mjs
     for (const b of definition.blocks) {
-      const phys = TOWER_MATERIALS[b.material];
+      const phys = getSafeMaterialPhysics(b.material);
       const euler = new THREE.Euler(b.rotX ?? 0, b.rotY ?? 0, b.rotZ ?? 0, 'XYZ');
       const quat = new THREE.Quaternion().setFromEuler(euler);
       const pos = new THREE.Vector3(b.x, b.y + PLINTH_HEIGHT, b.z);
@@ -101,24 +112,92 @@ export class BossTower {
         body
       );
 
-      this.blocks.push({ mesh, body, initialPos: pos, initialQuat: quat, knocked: false });
+      this.blocks.push({
+        mesh,
+        body,
+        halfExtents: new THREE.Vector3(b.sx * 0.5, b.sy * 0.5, b.sz * 0.5),
+        initialPos: pos,
+        initialQuat: quat,
+        knocked: false,
+      });
     }
 
     scene.add(this.group);
   }
 
   private getMaterial(kind: TowerMaterial): THREE.MeshStandardMaterial {
-    let mat = this.materials.get(kind);
+    const safeKind: TowerMaterial = Object.hasOwn(TOWER_MATERIALS, kind) ? kind : 'stone';
+    let mat = this.materials.get(safeKind);
     if (!mat) {
-      const p = TOWER_MATERIALS[kind];
+      const p = TOWER_MATERIALS[safeKind];
       mat = new THREE.MeshStandardMaterial({
         color: p.color,
         roughness: p.roughness,
         metalness: p.metalness,
       });
-      this.materials.set(kind, mat);
+      this.materials.set(safeKind, mat);
     }
     return mat;
+  }
+
+  /** Tests a trajectory segment [a, b] against all live boss blocks (expanded by projectile radius). */
+  public findSegmentHit(a: THREE.Vector3, b: THREE.Vector3, radius: number): THREE.Vector3 | null {
+    if (this.disposed) return null;
+
+    let bestT = Infinity;
+    for (const blk of this.blocks) {
+      const pos = blk.mesh.position;
+      this.tmpInvQuat.copy(blk.mesh.quaternion).invert();
+
+      this.tmpLocalA.copy(a).sub(pos).applyQuaternion(this.tmpInvQuat);
+      this.tmpLocalB.copy(b).sub(pos).applyQuaternion(this.tmpInvQuat);
+      this.tmpDir.subVectors(this.tmpLocalB, this.tmpLocalA);
+
+      const hx = blk.halfExtents.x + radius;
+      const hy = blk.halfExtents.y + radius;
+      const hz = blk.halfExtents.z + radius;
+
+      let tMin = 0;
+      let tMax = 1;
+      const axes: Array<[number, number, number]> = [
+        [this.tmpLocalA.x, this.tmpDir.x, hx],
+        [this.tmpLocalA.y, this.tmpDir.y, hy],
+        [this.tmpLocalA.z, this.tmpDir.z, hz],
+      ];
+
+      let hit = true;
+      for (const [orig, dir, half] of axes) {
+        if (Math.abs(dir) < 1e-6) {
+          if (orig < -half || orig > half) {
+            hit = false;
+            break;
+          }
+        } else {
+          let t1 = (-half - orig) / dir;
+          let t2 = (half - orig) / dir;
+          if (t1 > t2) {
+            const swap = t1;
+            t1 = t2;
+            t2 = swap;
+          }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) {
+            hit = false;
+            break;
+          }
+        }
+      }
+
+      if (hit && tMin >= 0 && tMin <= 1 && tMin < bestT) {
+        bestT = tMin;
+      }
+    }
+
+    if (bestT <= 1) {
+      return a.clone().lerp(b, bestT);
+    }
+    return null;
   }
 
   /** Sync meshes to physics and count newly knocked blocks. Returns how many were knocked this call. */
@@ -153,6 +232,9 @@ export class BossTower {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
     for (const blk of this.blocks) {
       this.world.removeRigidBody(blk.body);
     }
@@ -160,8 +242,7 @@ export class BossTower {
     this.scene.remove(this.group);
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials.values()) m.dispose();
-    const plinthMesh = this.group.children[0] as THREE.Mesh | undefined;
-    (plinthMesh?.material as THREE.Material | undefined)?.dispose();
+    this.plinthMat.dispose();
     this.blocks.length = 0;
   }
 }

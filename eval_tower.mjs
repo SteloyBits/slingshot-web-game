@@ -109,8 +109,14 @@ function blockWorldAabb(block) {
   return { minX, maxX, minY, maxY, minZ, maxZ };
 }
 
+function getMaterialPhysics(material) {
+  return Object.hasOwn(MATERIAL_PHYSICS, material)
+    ? MATERIAL_PHYSICS[material]
+    : MATERIAL_PHYSICS.stone;
+}
+
 function blockMass(block) {
-  const mat = MATERIAL_PHYSICS[block.material] ?? MATERIAL_PHYSICS.stone;
+  const mat = getMaterialPhysics(block.material);
   return block.sx * block.sy * block.sz * mat.density;
 }
 
@@ -131,7 +137,7 @@ function createSimulationWorld(blocks) {
   const initialStates = [];
 
   for (const b of blocks) {
-    const mat = MATERIAL_PHYSICS[b.material] ?? MATERIAL_PHYSICS.stone;
+    const mat = getMaterialPhysics(b.material);
     const q = eulerXYZToQuat(b.rotX ?? 0, b.rotY ?? 0, b.rotZ ?? 0);
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(b.x, b.y, b.z)

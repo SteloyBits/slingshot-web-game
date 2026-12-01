@@ -349,7 +349,7 @@ export class SettingsUI {
     this.handleWindowKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape' && this.openState) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         this.close();
       }
     };

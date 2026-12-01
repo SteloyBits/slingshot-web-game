@@ -20,6 +20,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #101827;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: var(--text-main);
@@ -38,6 +39,7 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 #hud {
@@ -147,20 +149,23 @@ body {
   top: 22%;
   left: 50%;
   transform: translate(-50%, -12px) scale(0.95);
-  padding: 12px 26px;
-  border-radius: 999px;
-  background: rgba(15, 23, 34, 0.82);
+  max-width: min(92vw, 680px);
+  padding: 12px 24px;
+  border-radius: 24px;
+  background: rgba(15, 23, 34, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.22);
   backdrop-filter: blur(12px);
-  font-size: 22px;
+  -webkit-backdrop-filter: blur(12px);
+  font-size: clamp(15px, 3.2vw, 22px);
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
+  text-align: center;
+  line-height: 1.25;
   color: #fef08a;
   text-shadow: 0 2px 14px rgba(245, 158, 11, 0.45);
   opacity: 0;
   transition: opacity 0.24s ease, transform 0.24s ease;
-  white-space: nowrap;
 }
 
 .banner.visible {
@@ -200,9 +205,16 @@ body {
   opacity: 0.45;
 }
 
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .reset-btn {
   pointer-events: auto;
   cursor: pointer;
+  font-family: inherit;
   border: 1px solid var(--glass-border);
   background: var(--glass-bg);
   backdrop-filter: blur(10px);
@@ -221,15 +233,75 @@ body {
   border-color: rgba(255, 255, 255, 0.35);
 }
 
+.reset-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .reset-btn:active {
   transform: scale(0.97);
 }
 
+.boss-btn {
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fef3c7;
+}
+
+.boss-btn:hover {
+  background: rgba(180, 83, 9, 0.42);
+  border-color: rgba(251, 191, 36, 0.8);
+}
+
+.init-error {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #0f172a;
+  color: #f8fafc;
+  z-index: 999;
+}
+
+.init-error-card {
+  max-width: 440px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  padding: 24px;
+  text-align: center;
+}
+
+.init-error-card h1 {
+  font-size: 20px;
+  margin-bottom: 10px;
+}
+
+.init-error-card p {
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(226, 232, 240, 0.82);
+}
+
 @media (max-width: 720px) {
+  .hud-top {
+    padding-right: 126px;
+    gap: 8px;
+  }
+
+  .stat-pill {
+    min-width: 78px;
+    padding: 6px 10px;
+  }
+
+  .stat-value {
+    font-size: 17px;
+  }
+
   .charge-panel {
     position: static;
     width: 100%;
-    max-width: 260px;
+    max-width: 240px;
     align-self: flex-start;
     margin-top: 8px;
   }

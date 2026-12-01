@@ -394,14 +394,17 @@
 
 @media (max-width: 720px) {
   .settings-dock {
-    top: 84px;
+    top: 18px;
     right: 18px;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
   }
 }
 
 @media (max-width: 480px) {
   .settings-dock {
-    top: 84px;
+    top: 16px;
     right: 14px;
     flex-direction: column;
     align-items: flex-end;

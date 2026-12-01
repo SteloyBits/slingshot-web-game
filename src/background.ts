@@ -1401,6 +1401,7 @@ export function buildArenaBackdrop(
     if (disposed) return;
     disposed = true;
 
+    world.removeRigidBody(groundBody);
     scene.remove(group);
 
     for (const geo of geometries) {

@@ -3,3 +3,6 @@ dist
 .DS_Store
 *.local
 .worktrees/
+.env
+.env.*
+*.log

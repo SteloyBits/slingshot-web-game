@@ -1,6 +1,7 @@
 export class SoundEffects {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private lastBlockImpactMs = 0;
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -17,11 +18,15 @@ export class SoundEffects {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
+        try {
+          this.ctx = new AudioCtx();
+        } catch {
+          return null;
+        }
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
@@ -103,6 +108,58 @@ export class SoundEffects {
     chimeGain.connect(ctx.destination);
     chime.start(now);
     chime.stop(now + 0.24);
+  }
+
+  public playBlockImpact(knockedCount: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastBlockImpactMs < 85) return;
+    this.lastBlockImpactMs = nowMs;
+
+    const now = ctx.currentTime;
+    const intensity = Math.min(1, 0.35 + knockedCount * 0.14);
+
+    // Low stone/timber thud
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(110 + Math.random() * 45, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + 0.18);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18 * intensity, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    // Brief rubble clatter noise
+    const duration = 0.14;
+    const sampleCount = Math.floor(ctx.sampleRate * duration);
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / sampleCount, 2.2);
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(750 + intensity * 650, now);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.16 * intensity, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
   }
 
   public playWaveClear(): void {

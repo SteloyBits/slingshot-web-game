@@ -20,6 +20,8 @@ export class SlingshotRig {
   private readonly rightBandMat: THREE.MeshStandardMaterial;
   private readonly pouchGroup = new THREE.Group();
   private readonly loadedBall: THREE.Mesh;
+  private readonly standardBallMat: THREE.MeshStandardMaterial;
+  private readonly bossBallMat: THREE.MeshStandardMaterial;
 
   private readonly trajectoryGroup = new THREE.Group();
   private readonly trajectoryDots: THREE.Mesh[] = [];
@@ -129,12 +131,17 @@ export class SlingshotRig {
     this.pouchGroup.add(pouchCup);
 
     const ballGeo = new THREE.SphereGeometry(0.18, 22, 22);
-    const ballMat = new THREE.MeshStandardMaterial({
+    this.standardBallMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       roughness: 0.26,
       metalness: 0.72,
     });
-    this.loadedBall = new THREE.Mesh(ballGeo, ballMat);
+    this.bossBallMat = new THREE.MeshStandardMaterial({
+      color: 0x1f2937,
+      roughness: 0.32,
+      metalness: 0.9,
+    });
+    this.loadedBall = new THREE.Mesh(ballGeo, this.standardBallMat);
     this.loadedBall.castShadow = true;
     this.pouchGroup.add(this.loadedBall);
     this.root.add(this.pouchGroup);
@@ -176,6 +183,11 @@ export class SlingshotRig {
 
   public setAmmoLoaded(loaded: boolean): void {
     this.loadedBall.visible = loaded;
+  }
+
+  public setBossAmmo(isBoss: boolean): void {
+    this.loadedBall.material = isBoss ? this.bossBallMat : this.standardBallMat;
+    this.loadedBall.scale.setScalar(isBoss ? 0.24 / 0.18 : 1);
   }
 
   public getPouchPosition(): THREE.Vector3 {
@@ -243,7 +255,9 @@ export class SlingshotRig {
     velocity: THREE.Vector3,
     gravityY: number,
     chargeFraction: number,
-    targets: TargetPreviewCollider[]
+    targets: TargetPreviewCollider[],
+    projectileRadius = 0.18,
+    customSegmentHit?: (a: THREE.Vector3, b: THREE.Vector3, radius: number) => THREE.Vector3 | null
   ): void {
     this.trajectoryGroup.visible = visible;
     this.impactMarker.visible = false;
@@ -276,13 +290,15 @@ export class SlingshotRig {
         origin.z + velocity.z * t
       );
 
-      // Check if segment hits any active circular disk target
-      const hitTarget = this.findSegmentTargetHit(prevPoint, currPoint, targets);
+      // Check if segment hits any active circular disk target or boss tower block
+      const hitTarget =
+        this.findSegmentTargetHit(prevPoint, currPoint, targets, projectileRadius) ??
+        (customSegmentHit ? customSegmentHit(prevPoint, currPoint, projectileRadius) : null);
       if (hitTarget) {
         dot.visible = false;
         this.impactMarker.visible = true;
         this.impactMarker.position.copy(hitTarget);
-        this.impactMarker.position.z += 0.14;
+        this.impactMarker.position.z += 0.16;
         this.impactMarker.rotation.set(0, 0, 0);
         const markerMat = this.impactMarker.material as THREE.MeshBasicMaterial;
         markerMat.color.setHex(0xfef08a);
@@ -290,10 +306,10 @@ export class SlingshotRig {
         continue;
       }
 
-      // Stop if trajectory hits the ground (ball center reaches radius 0.18)
-      if (currPoint.y <= 0.18) {
+      // Stop if trajectory hits the ground (ball center reaches projectileRadius)
+      if (currPoint.y <= projectileRadius) {
         const denom = prevPoint.y - currPoint.y;
-        const alpha = denom > 0.0001 ? (prevPoint.y - 0.18) / denom : 0;
+        const alpha = denom > 0.0001 ? (prevPoint.y - projectileRadius) / denom : 0;
         const groundHit = prevPoint.clone().lerp(currPoint, THREE.MathUtils.clamp(alpha, 0, 1));
         this.impactMarker.visible = true;
         this.impactMarker.position.set(groundHit.x, 0.08, groundHit.z);
@@ -323,7 +339,8 @@ export class SlingshotRig {
   private findSegmentTargetHit(
     a: THREE.Vector3,
     b: THREE.Vector3,
-    targets: TargetPreviewCollider[]
+    targets: TargetPreviewCollider[],
+    projectileRadius: number
   ): THREE.Vector3 | null {
     const dz = b.z - a.z;
     if (Math.abs(dz) < 0.0001) return null;
@@ -333,8 +350,8 @@ export class SlingshotRig {
 
     for (const target of targets) {
       const targetZ = target.position.z;
-      const minZ = Math.min(a.z, b.z) - (target.halfThickness + 0.18);
-      const maxZ = Math.max(a.z, b.z) + (target.halfThickness + 0.18);
+      const minZ = Math.min(a.z, b.z) - (target.halfThickness + projectileRadius);
+      const maxZ = Math.max(a.z, b.z) + (target.halfThickness + projectileRadius);
       if (targetZ < minZ || targetZ > maxZ) continue;
 
       const alpha = THREE.MathUtils.clamp((targetZ - a.z) / dz, 0, 1);
@@ -344,7 +361,7 @@ export class SlingshotRig {
       const hitY = a.y + (b.y - a.y) * alpha;
       const dx = hitX - target.position.x;
       const dy = hitY - target.position.y;
-      const hitRadius = target.radius + 0.18;
+      const hitRadius = target.radius + projectileRadius;
 
       if (dx * dx + dy * dy <= hitRadius * hitRadius) {
         closestAlpha = alpha;
