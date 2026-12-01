@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>3D Slingshot Range</title>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <div id="hud" aria-live="polite">
+      <div class="hud-top">
+        <div class="stat-pill">
+          <span class="stat-label">SCORE</span>
+          <span id="score-value" class="stat-value">0</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">WAVE</span>
+          <span id="wave-value" class="stat-value">1</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">TARGETS</span>
+          <span id="targets-value" class="stat-value">0 / 0</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">STREAK</span>
+          <span id="streak-value" class="stat-value">0</span>
+        </div>
+      </div>
+
+      <div id="charge-panel" class="charge-panel">
+        <div class="charge-header">
+          <span>DRAW TENSION</span>
+          <span id="power-pct">0%</span>
+        </div>
+        <div class="charge-track">
+          <div id="charge-fill" class="charge-fill"></div>
+        </div>
+      </div>
+
+      <div id="banner" class="banner" aria-hidden="true"></div>
+
+      <div class="hud-bottom">
+        <div class="controls-hint">
+          <span><strong>Hold &amp; Drag</strong> to aim X/Y</span>
+          <span class="dot">&bull;</span>
+          <span><strong>Hold Longer</strong> to draw deeper in Z for faster shots</span>
+          <span class="dot">&bull;</span>
+          <span><strong>Release</strong> to fire</span>
+        </div>
+        <button id="reset-btn" class="reset-btn" type="button">Reset Range</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
