@@ -190,9 +190,10 @@ export class SlingshotRig {
     this.pouchPos.copy(position);
     this.pouchGroup.position.copy(position);
 
-    // Aim pouch slightly toward the center of the fork
+    // Orient local -Z toward the fork anchor so the leather cup stays behind the ball and bands never cross
     if (isAiming) {
-      this.pouchGroup.lookAt(this.anchorCenter);
+      const awayFromAnchor = position.clone().multiplyScalar(2).sub(this.anchorCenter);
+      this.pouchGroup.lookAt(awayFromAnchor);
     } else {
       this.pouchGroup.rotation.set(0, 0, 0);
     }
@@ -200,9 +201,10 @@ export class SlingshotRig {
     // Stretch thickness tapers slightly under higher Z tension
     const thickness = THREE.MathUtils.lerp(1.05, 0.64, chargeFraction);
 
-    // Color warms up subtly as draw tension builds
+    // Color warms smoothly crimson -> red -> orange-red as draw tension builds
+    const bandHue = THREE.MathUtils.lerp(0.96, 1.04, chargeFraction) % 1;
     const bandColor = new THREE.Color().setHSL(
-      THREE.MathUtils.lerp(0.96, 0.04, chargeFraction),
+      bandHue,
       0.84,
       THREE.MathUtils.lerp(0.46, 0.56, chargeFraction)
     );
@@ -288,10 +290,10 @@ export class SlingshotRig {
         continue;
       }
 
-      // Stop if trajectory hits the ground
-      if (currPoint.y <= 0.06) {
+      // Stop if trajectory hits the ground (ball center reaches radius 0.18)
+      if (currPoint.y <= 0.18) {
         const denom = prevPoint.y - currPoint.y;
-        const alpha = denom > 0.0001 ? (prevPoint.y - 0.06) / denom : 0;
+        const alpha = denom > 0.0001 ? (prevPoint.y - 0.18) / denom : 0;
         const groundHit = prevPoint.clone().lerp(currPoint, THREE.MathUtils.clamp(alpha, 0, 1));
         this.impactMarker.visible = true;
         this.impactMarker.position.set(groundHit.x, 0.08, groundHit.z);
@@ -331,8 +333,8 @@ export class SlingshotRig {
 
     for (const target of targets) {
       const targetZ = target.position.z;
-      const minZ = Math.min(a.z, b.z) - target.halfThickness;
-      const maxZ = Math.max(a.z, b.z) + target.halfThickness;
+      const minZ = Math.min(a.z, b.z) - (target.halfThickness + 0.18);
+      const maxZ = Math.max(a.z, b.z) + (target.halfThickness + 0.18);
       if (targetZ < minZ || targetZ > maxZ) continue;
 
       const alpha = THREE.MathUtils.clamp((targetZ - a.z) / dz, 0, 1);
@@ -342,7 +344,7 @@ export class SlingshotRig {
       const hitY = a.y + (b.y - a.y) * alpha;
       const dx = hitX - target.position.x;
       const dy = hitY - target.position.y;
-      const hitRadius = target.radius + 0.16;
+      const hitRadius = target.radius + 0.18;
 
       if (dx * dx + dy * dy <= hitRadius * hitRadius) {
         closestAlpha = alpha;

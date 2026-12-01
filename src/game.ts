@@ -1,12 +1,15 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { SoundEffects } from './audio';
+import { ArenaBackdropHandle, buildArenaBackdrop } from './background';
+import { TOTAL_LEVELS } from './levels';
 import { ShatterParticleSystem } from './particles';
+import { GameSettings, SettingsUI } from './settings';
 import { SlingshotRig } from './slingshot';
 import { DiskTarget, TargetManager } from './targets';
-import { createRangeGroundTexture } from './textures';
 
 interface Projectile {
+  id: number;
   mesh: THREE.Mesh;
   body: RAPIER.RigidBody;
   collider: RAPIER.Collider;
@@ -31,10 +34,14 @@ export class SlingshotGame {
   private readonly world: RAPIER.World;
   private readonly eventQueue: RAPIER.EventQueue;
 
+  private readonly backdrop: ArenaBackdropHandle;
   private readonly slingshot: SlingshotRig;
   private readonly targets: TargetManager;
   private readonly particles: ShatterParticleSystem;
   private readonly audio = new SoundEffects();
+  private readonly settingsUI: SettingsUI;
+
+  private showTrajectoryGuide = true;
 
   private readonly projectiles: Projectile[] = [];
   private readonly projectileByCollider = new Map<number, Projectile>();
@@ -44,6 +51,8 @@ export class SlingshotGame {
     roughness: 0.24,
     metalness: 0.78,
   });
+  private nextProjectileId = 1;
+  private lastScoredShotId = 0;
 
   // Aiming & Z-draw charge state
   private isAiming = false;
@@ -62,11 +71,11 @@ export class SlingshotGame {
   private readonly raycaster = new THREE.Raycaster();
   private readonly aimPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 24);
 
-  // Score / wave state
+  // Score / level state
   private score = 0;
-  private wave = 1;
+  private level = 1;
   private streak = 0;
-  private waveAdvanceTimer: number | null = null;
+  private levelAdvanceTimer: number | null = null;
   private bannerTimeout: number | null = null;
 
   // Loop timing
@@ -76,7 +85,7 @@ export class SlingshotGame {
 
   // HUD elements
   private readonly scoreEl: HTMLElement;
-  private readonly waveEl: HTMLElement;
+  private readonly levelEl: HTMLElement;
   private readonly targetsEl: HTMLElement;
   private readonly streakEl: HTMLElement;
   private readonly chargePanelEl: HTMLElement;
@@ -87,7 +96,7 @@ export class SlingshotGame {
 
   constructor(private readonly container: HTMLElement) {
     this.scoreEl = document.getElementById('score-value')!;
-    this.waveEl = document.getElementById('wave-value')!;
+    this.levelEl = document.getElementById('level-value')!;
     this.targetsEl = document.getElementById('targets-value')!;
     this.streakEl = document.getElementById('streak-value')!;
     this.chargePanelEl = document.getElementById('charge-panel')!;
@@ -108,10 +117,8 @@ export class SlingshotGame {
 
     // Scene & Fixed Camera behind the stationary slingshot
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x8bc6ec);
-    this.scene.fog = new THREE.FogExp2(0x9fd0ee, 0.0085);
 
-    this.camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 240);
+    this.camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 340);
     this.camera.position.set(0, 3.35, 6.0);
     this.camera.lookAt(0, 2.65, -24);
 
@@ -119,7 +126,8 @@ export class SlingshotGame {
     this.world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
     this.eventQueue = new RAPIER.EventQueue(true);
 
-    this.buildEnvironment();
+    // Rich 3D sky, lighting, and arena backdrop module
+    this.backdrop = buildArenaBackdrop(this.scene, this.world);
 
     // Game subsystems
     this.slingshot = new SlingshotRig(this.scene);
@@ -127,153 +135,29 @@ export class SlingshotGame {
     this.targets = new TargetManager(this.scene, this.world);
     this.particles = new ShatterParticleSystem(this.scene);
 
+    // Settings UI module (Audio, FPS counter, Gravity guide line)
+    this.settingsUI = new SettingsUI(undefined, (settings) => {
+      this.applySettings(settings);
+    });
+    this.applySettings(this.settingsUI.getSettings());
+
     this.bindEvents();
     this.startNewGame();
   }
 
-  private buildEnvironment(): void {
-    // Hemisphere ambient + warm afternoon sun
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3f6212, 0.85);
-    this.scene.add(hemiLight);
+  private applySettings(settings: GameSettings): void {
+    this.audio.setEnabled(settings.audioEnabled);
+    this.showTrajectoryGuide = settings.showTrajectoryGuide;
 
-    const sunLight = new THREE.DirectionalLight(0xfff7ed, 2.2);
-    sunLight.position.set(16, 28, 14);
-    sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.camera.near = 2;
-    sunLight.shadow.camera.far = 95;
-    sunLight.shadow.camera.left = -28;
-    sunLight.shadow.camera.right = 28;
-    sunLight.shadow.camera.top = 28;
-    sunLight.shadow.camera.bottom = -28;
-    sunLight.shadow.bias = -0.0005;
-    this.scene.add(sunLight);
-
-    // Subtle sky gradient dome
-    const skyGeo = new THREE.SphereGeometry(140, 24, 16);
-    const skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: {
-        topColor: { value: new THREE.Color(0x2563eb) },
-        horizonColor: { value: new THREE.Color(0xbfe3f7) },
-        bottomColor: { value: new THREE.Color(0xe2e8f0) },
-      },
-      vertexShader: `
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 topColor;
-        uniform vec3 horizonColor;
-        uniform vec3 bottomColor;
-        varying vec3 vWorldPos;
-        void main() {
-          float h = normalize(vWorldPos).y;
-          vec3 col = h >= 0.0
-            ? mix(horizonColor, topColor, pow(h, 0.62))
-            : mix(horizonColor, bottomColor, min(1.0, -h * 4.0));
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
-    });
-    this.scene.add(new THREE.Mesh(skyGeo, skyMat));
-
-    // Shooting range turf ground
-    const groundTex = createRangeGroundTexture();
-    const groundMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(180, 180),
-      new THREE.MeshStandardMaterial({
-        map: groundTex,
-        roughness: 0.94,
-        metalness: 0.0,
-      })
-    );
-    groundMesh.rotation.x = -Math.PI / 2;
-    groundMesh.position.set(0, 0, -40);
-    groundMesh.receiveShadow = true;
-    this.scene.add(groundMesh);
-
-    // Rapier static ground collider
-    const groundBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.5, -40));
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(90, 0.5, 90).setRestitution(0.48).setFriction(0.6),
-      groundBody
-    );
-
-    // Distance yardage lines across the range
-    const lineMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.28,
-    });
-    for (const z of [-15, -25, -35, -45]) {
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(24, 0.16), lineMat);
-      strip.rotation.x = -Math.PI / 2;
-      strip.position.set(0, 0.02, z);
-      this.scene.add(strip);
-    }
-
-    // Side fence rails framing the range corridor
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x785032, roughness: 0.85 });
-    const postGeo = new THREE.CylinderGeometry(0.11, 0.13, 1.35, 8);
-    const railGeo = new THREE.BoxGeometry(0.12, 0.12, 6);
-    for (const side of [-13.5, 13.5]) {
-      for (let z = -4; z >= -52; z -= 6) {
-        const post = new THREE.Mesh(postGeo, postMat);
-        post.position.set(side, 0.67, z);
-        post.castShadow = true;
-        post.receiveShadow = true;
-        this.scene.add(post);
-
-        if (z > -52) {
-          const rail = new THREE.Mesh(railGeo, postMat);
-          rail.position.set(side, 1.05, z - 3);
-          rail.castShadow = true;
-          this.scene.add(rail);
-        }
-      }
-    }
-
-    // Distant earthy backstop berm behind the targets
-    const bermMat = new THREE.MeshStandardMaterial({ color: 0x5c6f46, roughness: 0.96 });
-    const berm = new THREE.Mesh(new THREE.BoxGeometry(90, 9, 10), bermMat);
-    berm.position.set(0, 3.2, -64);
-    berm.receiveShadow = true;
-    this.scene.add(berm);
-
-    // Stylized pine trees flanking the range background for depth
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.9 });
-    const foliageMat = new THREE.MeshStandardMaterial({ color: 0x265432, roughness: 0.85 });
-    const treePositions: Array<[number, number, number]> = [
-      [-19, -18, 1.0],
-      [-23, -30, 1.25],
-      [-18, -42, 1.1],
-      [-25, -52, 1.4],
-      [19, -20, 1.05],
-      [24, -33, 1.3],
-      [18, -45, 1.15],
-      [26, -54, 1.35],
-    ];
-    for (const [tx, tz, scale] of treePositions) {
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.36, 2.2, 8), trunkMat);
-      trunk.position.y = 1.1;
-      trunk.castShadow = true;
-      const cone1 = new THREE.Mesh(new THREE.ConeGeometry(1.75, 4.2, 9), foliageMat);
-      cone1.position.y = 3.8;
-      cone1.castShadow = true;
-      const cone2 = new THREE.Mesh(new THREE.ConeGeometry(1.3, 3.4, 9), foliageMat);
-      cone2.position.y = 5.6;
-      cone2.castShadow = true;
-      tree.add(trunk, cone1, cone2);
-      tree.position.set(tx, 0, tz);
-      tree.scale.setScalar(scale);
-      this.scene.add(tree);
+    if (!this.showTrajectoryGuide) {
+      this.slingshot.updateTrajectory(
+        false,
+        this.slingshot.restPouchPos,
+        new THREE.Vector3(0, 0, -1),
+        GRAVITY_Y,
+        0,
+        []
+      );
     }
   }
 
@@ -281,12 +165,13 @@ export class SlingshotGame {
     const canvas = this.renderer.domElement;
 
     canvas.addEventListener('pointerdown', (e) => {
+      if (this.settingsUI.isOpen()) return;
       this.audio.unlock();
       if (e.button === 2) {
         if (this.isAiming) this.cancelAim();
         return;
       }
-      if (e.button !== 0 || this.reloadTimer > 0) return;
+      if (e.button !== 0 || this.reloadTimer > 0 || this.isAiming) return;
 
       canvas.setPointerCapture(e.pointerId);
       this.activePointerId = e.pointerId;
@@ -312,14 +197,25 @@ export class SlingshotGame {
     };
 
     canvas.addEventListener('pointerup', handleRelease);
-    canvas.addEventListener('pointercancel', () => {
-      if (this.isAiming) this.cancelAim();
+    canvas.addEventListener('pointercancel', (e) => {
+      if (this.isAiming && e.pointerId === this.activePointerId) {
+        this.cancelAim();
+      }
+    });
+    canvas.addEventListener('lostpointercapture', (e) => {
+      if (this.isAiming && e.pointerId === this.activePointerId) {
+        this.cancelAim();
+      }
     });
 
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    window.addEventListener('blur', () => {
+      if (this.isAiming) this.cancelAim();
+    });
+
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.isAiming) {
+      if (e.key === 'Escape' && this.isAiming && !this.settingsUI.isOpen()) {
         this.cancelAim();
       }
     });
@@ -412,6 +308,11 @@ export class SlingshotGame {
   }
 
   private cancelAim(): void {
+    const canvas = this.renderer.domElement;
+    if (this.activePointerId !== null && canvas.hasPointerCapture(this.activePointerId)) {
+      canvas.releasePointerCapture(this.activePointerId);
+    }
+
     this.isAiming = false;
     this.activePointerId = null;
     this.holdDuration = 0;
@@ -453,6 +354,7 @@ export class SlingshotGame {
     const collider = this.world.createCollider(colliderDesc, body);
 
     const proj: Projectile = {
+      id: this.nextProjectileId++,
       mesh,
       body,
       collider,
@@ -504,6 +406,7 @@ export class SlingshotGame {
     this.audio.playShatter(isBullseye);
 
     projectile.hasHitTarget = true;
+    this.lastScoredShotId = Math.max(this.lastScoredShotId, projectile.id);
     this.streak += 1;
     const streakBonus = Math.min(5, this.streak - 1) * 25;
     const earned = target.points + (isBullseye ? 100 : 0) + streakBonus;
@@ -515,17 +418,27 @@ export class SlingshotGame {
 
     this.updateStatsHud();
 
-    // Advance to next wave when all circular disk targets are shattered
-    if (this.targets.getRemainingCount() === 0 && this.waveAdvanceTimer === null) {
+    // Advance through Levels 1 -> 2 -> 3 when all circular disk targets are shattered
+    if (this.targets.getRemainingCount() === 0 && this.levelAdvanceTimer === null) {
       this.audio.playWaveClear();
-      this.showBanner(`Wave ${this.wave} Cleared!`, 1600);
-      this.waveAdvanceTimer = window.setTimeout(() => {
-        this.waveAdvanceTimer = null;
-        this.wave += 1;
-        this.targets.spawnWave(this.wave);
-        this.updateStatsHud();
-        this.showBanner(`Wave ${this.wave}`, 1100);
-      }, 1500);
+
+      if (this.level < TOTAL_LEVELS) {
+        const clearedLevel = this.level;
+        this.showBanner(`Level ${clearedLevel} Cleared!`, 1500);
+        this.levelAdvanceTimer = window.setTimeout(() => {
+          this.levelAdvanceTimer = null;
+          this.level += 1;
+          const nextDef = this.targets.spawnLevel(this.level);
+          this.updateStatsHud();
+          this.showBanner(`Level ${nextDef.level}: ${nextDef.name}`, 1800);
+        }, 1600);
+      } else {
+        this.showBanner(`All ${TOTAL_LEVELS} Levels Cleared! Score: ${this.score}`, 2800);
+        this.levelAdvanceTimer = window.setTimeout(() => {
+          this.levelAdvanceTimer = null;
+          this.startNewGame();
+        }, 3000);
+      }
     }
   }
 
@@ -601,7 +514,8 @@ export class SlingshotGame {
       proj.prevPos.set(t.x, t.y, t.z);
 
       if (proj.age > 5.5 || t.z < -110 || t.y < -10) {
-        if (!proj.hasHitTarget && this.streak > 0) {
+        // Only reset streak if no newer shot has already scored
+        if (!proj.hasHitTarget && proj.id > this.lastScoredShotId && this.streak > 0) {
           this.streak = 0;
           this.updateStatsHud();
         }
@@ -631,7 +545,7 @@ export class SlingshotGame {
       }
       this.slingshot.updatePouchVisual(displayPouch, this.chargeFraction, true);
       this.slingshot.updateTrajectory(
-        true,
+        this.showTrajectoryGuide,
         pouchPos,
         launchVelocity,
         GRAVITY_Y,
@@ -669,7 +583,7 @@ export class SlingshotGame {
 
   private updateStatsHud(): void {
     this.scoreEl.textContent = String(this.score);
-    this.waveEl.textContent = String(this.wave);
+    this.levelEl.textContent = `${this.level} / ${TOTAL_LEVELS}`;
     this.targetsEl.textContent = `${this.targets.getRemainingCount()} / ${this.targets.getTotalCount()}`;
     this.streakEl.textContent = String(this.streak);
   }
@@ -690,9 +604,9 @@ export class SlingshotGame {
   }
 
   public startNewGame(): void {
-    if (this.waveAdvanceTimer !== null) {
-      window.clearTimeout(this.waveAdvanceTimer);
-      this.waveAdvanceTimer = null;
+    if (this.levelAdvanceTimer !== null) {
+      window.clearTimeout(this.levelAdvanceTimer);
+      this.levelAdvanceTimer = null;
     }
 
     this.cancelAim();
@@ -701,25 +615,28 @@ export class SlingshotGame {
     this.particles.clear();
 
     this.score = 0;
-    this.wave = 1;
+    this.level = 1;
     this.streak = 0;
+    this.lastScoredShotId = 0;
     this.reloadTimer = 0;
     this.slingshot.setAmmoLoaded(true);
     this.slingshot.updatePouchVisual(this.slingshot.restPouchPos, 0, false);
 
-    this.targets.spawnWave(this.wave);
+    const def = this.targets.spawnLevel(this.level);
     this.updateStatsHud();
     this.updateChargeHud();
-    this.showBanner('Wave 1 — Aim & Hold to Draw', 1500);
+    this.showBanner(`Level ${def.level}: ${def.name}`, 1800);
   }
 
   public start(): void {
     this.lastTimestamp = performance.now();
     const tick = (now: number) => {
       requestAnimationFrame(tick);
-      const frameDt = Math.min(0.05, (now - this.lastTimestamp) / 1000);
+      const frameDt = Math.max(0, Math.min(0.05, (now - this.lastTimestamp) / 1000));
       this.lastTimestamp = now;
 
+      this.settingsUI.updateFps(frameDt);
+      this.backdrop.update(frameDt);
       this.updateSlingshotAndAim(frameDt);
 
       this.physicsAccumulator += frameDt;
