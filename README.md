@@ -2,9 +2,13 @@
 
 A browser 3D physics slingshot game built with **Vite**, **Three.js**, and **Rapier3D** (`@dimforge/rapier3d-compat`), featuring a 10-stage mastery campaign, two physics-demolition Boss Towers, diegetic wind, and Endless Mastery Mode—responsive across desktop, tablets, and mobile phones.
 
-## Deploy Online (Vercel)
+## Deploy Online (Vercel + Neon Postgres)
 
-Import `SteloyBits/slingshot-web-game` on [Vercel](https://vercel.com/new) — `vercel.json` is preconfigured for Vite (`npm run build` → `dist/`) with security and asset-caching headers. Every push to `main` deploys automatically.
+1. Import `SteloyBits/slingshot-web-game` on [Vercel](https://vercel.com/new) — `vercel.json` is preconfigured for Vite (`npm run build` → `dist/`) and `/api/*` serverless functions.
+2. **Enable the Class Leaderboard & Cloud Save State**:
+   - In your Vercel project dashboard, open **Storage → Create Database → Neon (Serverless Postgres)** and connect it to the project (this sets `DATABASE_URL` / `POSTGRES_URL` automatically).
+   - Redeploy once. The `players` table is created automatically on the first request (`api/_db.ts`)—no manual SQL required!
+   - Players pick a username tagged to their device on first visit, sync progress automatically, and compete on the **Top 10 Active Playtime Leaderboard** (active time pauses automatically when the tab is hidden, a modal is open, or idle > 60 s).
 
 ## Controls
 

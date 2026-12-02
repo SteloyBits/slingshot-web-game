@@ -14,6 +14,7 @@ import {
   getCampaignStage,
 } from './levels';
 import { ShatterParticleSystem } from './particles';
+import { PlayerSession, formatPlayTime } from './player';
 import { ProgressionManager, StageRunResult } from './progression';
 import { GameSettings, SettingsUI } from './settings';
 import { SlingshotRig } from './slingshot';
@@ -105,6 +106,7 @@ export class SlingshotGame {
   private readonly wind = new WindSystem();
   private readonly settingsUI: SettingsUI;
   private readonly progression: ProgressionManager;
+  private readonly playerSession: PlayerSession;
 
   private showTrajectoryGuide = true;
   private dynamicGuideWeaning = true;
@@ -230,6 +232,7 @@ export class SlingshotGame {
   private readonly bannerEl: HTMLElement;
   private readonly resetBtn: HTMLButtonElement;
   private readonly stagesBtn: HTMLButtonElement | null;
+  private readonly leaderboardBtn: HTMLButtonElement | null;
   private readonly cancelShotBtn: HTMLButtonElement | null;
 
   constructor(private readonly container: HTMLElement) {
@@ -249,6 +252,7 @@ export class SlingshotGame {
     this.bannerEl = document.getElementById('banner')!;
     this.resetBtn = document.getElementById('reset-btn') as HTMLButtonElement;
     this.stagesBtn = document.getElementById('stages-btn') as HTMLButtonElement | null;
+    this.leaderboardBtn = document.getElementById('leaderboard-btn') as HTMLButtonElement | null;
     this.cancelShotBtn = document.getElementById('cancel-shot-btn') as HTMLButtonElement | null;
 
     // Renderer
@@ -307,7 +311,29 @@ export class SlingshotGame {
     });
     this.slingshot.applyRankTheme(this.progression.getRank().title);
 
+    // Device-tagged player identity, cloud save state & Top 10 active playtime leaderboard
+    this.playerSession = new PlayerSession({
+      getProfile: () => this.progression.getProfile(),
+      getRank: () => this.progression.getRank(),
+      onCloudProfileLoaded: (cloudProfile) => {
+        this.progression.mergeCloudProfile(cloudProfile);
+        this.slingshot.applyRankTheme(this.progression.getRank().title);
+        this.updateStagesButtonLabel();
+      },
+      onModalStateChange: (open) => {
+        if (open && this.isAiming) {
+          this.cancelAim();
+        }
+      },
+      onPlayerUpdated: (username, playTimeSec) => {
+        if (this.leaderboardBtn && username) {
+          this.leaderboardBtn.title = `${username} · ${formatPlayTime(playTimeSec)}`;
+        }
+      },
+    });
+
     this.bindEvents();
+    void this.playerSession.init();
 
     // Respect `?boss` (unless explicitly `?boss=false`) or `?endless` on initial load
     const params = new URLSearchParams(window.location.search);
@@ -326,7 +352,7 @@ export class SlingshotGame {
   }
 
   private isAnyModalOpen(): boolean {
-    return this.settingsUI.isOpen() || this.progression.isOpen();
+    return this.settingsUI.isOpen() || this.progression.isOpen() || this.playerSession.isOpen();
   }
 
   private getViewportDimensions(): { width: number; height: number } {
@@ -557,7 +583,18 @@ export class SlingshotGame {
         e.stopPropagation();
         this.audio.unlock();
         if (this.settingsUI.isOpen()) this.settingsUI.close();
+        if (this.playerSession.isOpen()) this.playerSession.close();
         this.progression.openStageSelect(this.level, this.isEndlessMode);
+      });
+    }
+
+    if (this.leaderboardBtn) {
+      this.leaderboardBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.audio.unlock();
+        if (this.settingsUI.isOpen()) this.settingsUI.close();
+        if (this.progression.isOpen()) this.progression.close();
+        this.playerSession.openLeaderboard();
       });
     }
   }
@@ -1003,6 +1040,7 @@ export class SlingshotGame {
           this.stageBullseyes,
           this.stageMaxStreak
         );
+        this.playerSession.syncSaveStateNow();
 
         const suffix = parBonus > 0 ? ` · +${parBonus} PAR BONUS!` : rec.isNewBestWave ? ' · NEW RECORD!' : '';
         this.showBanner(`Endless Wave ${this.endlessWave} Cleared!${suffix}`, 1500);
@@ -1039,6 +1077,7 @@ export class SlingshotGame {
 
     const evaluation = this.progression.recordStageClear(run);
     this.slingshot.applyRankTheme(evaluation.rank.title);
+    this.playerSession.syncSaveStateNow();
     this.updateStagesButtonLabel();
 
     this.summaryDelayTimer = window.setTimeout(() => {
@@ -1604,6 +1643,7 @@ export class SlingshotGame {
       this.particles.updateWindStreaks(frameDt, windSample.x, windSample.z);
       this.updateWindHud(windSample);
 
+      this.playerSession.tickActiveTime(frameDt, this.isAnyModalOpen());
       this.settingsUI.updateFps(rawDt);
       this.backdrop.update(frameDt);
       this.updateSlingshotAndAim(frameDt);
@@ -1665,6 +1705,7 @@ export class SlingshotGame {
     this.backdrop.dispose();
     this.settingsUI.dispose();
     this.progression.dispose();
+    this.playerSession.dispose();
     this.projectileGeo.dispose();
     this.projectileMat.dispose();
     this.bossProjectileGeo.dispose();

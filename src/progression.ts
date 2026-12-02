@@ -341,6 +341,76 @@ export class ProgressionManager {
     return this.profile.stages[stageNumber] ?? createEmptyStageRecord();
   }
 
+  /** Safely merges a cloud-stored save_state JSONB profile with local progress, preserving best records. */
+  public mergeCloudProfile(rawCloud: unknown): void {
+    if (typeof rawCloud !== 'object' || rawCloud === null) return;
+    const rec = rawCloud as Record<string, unknown>;
+
+    this.profile.totalShots = Math.max(
+      this.profile.totalShots,
+      Math.floor(sanitizeNumber(rec.totalShots, 0))
+    );
+    this.profile.totalHits = Math.max(
+      this.profile.totalHits,
+      Math.floor(sanitizeNumber(rec.totalHits, 0))
+    );
+    this.profile.totalBullseyes = Math.max(
+      this.profile.totalBullseyes,
+      Math.floor(sanitizeNumber(rec.totalBullseyes, 0))
+    );
+    this.profile.longestStreak = Math.max(
+      this.profile.longestStreak,
+      Math.floor(sanitizeNumber(rec.longestStreak, 0))
+    );
+    this.profile.bestEndlessWave = Math.max(
+      this.profile.bestEndlessWave,
+      Math.floor(sanitizeNumber(rec.bestEndlessWave, 0))
+    );
+    this.profile.bestEndlessScore = Math.max(
+      this.profile.bestEndlessScore,
+      Math.floor(sanitizeNumber(rec.bestEndlessScore, 0))
+    );
+
+    if (typeof rec.stages === 'object' && rec.stages !== null) {
+      const stagesObj = rec.stages as Record<string, unknown>;
+      for (let i = 1; i <= TOTAL_STAGES; i++) {
+        const key = String(i);
+        if (!Object.hasOwn(stagesObj, key)) continue;
+        const entry = stagesObj[key];
+        if (typeof entry !== 'object' || entry === null) continue;
+        const sr = entry as Record<string, unknown>;
+        const local = this.profile.stages[i] ?? createEmptyStageRecord();
+        const cloudShots =
+          typeof sr.fewestShots === 'number' && Number.isFinite(sr.fewestShots) && sr.fewestShots > 0
+            ? Math.floor(sr.fewestShots)
+            : null;
+
+        this.profile.stages[i] = {
+          cleared: local.cleared || Boolean(sr.cleared),
+          stars: Math.max(local.stars, Math.min(3, Math.floor(sanitizeNumber(sr.stars, 0)))),
+          bestScore: Math.max(local.bestScore, Math.floor(sanitizeNumber(sr.bestScore, 0))),
+          fewestShots:
+            local.fewestShots === null
+              ? cloudShots
+              : cloudShots === null
+                ? local.fewestShots
+                : Math.min(local.fewestShots, cloudShots),
+          bestAccuracy: Math.max(
+            local.bestAccuracy,
+            Math.min(100, Math.round(sanitizeNumber(sr.bestAccuracy, 0)))
+          ),
+          bestBullseyes: Math.max(
+            local.bestBullseyes,
+            Math.floor(sanitizeNumber(sr.bestBullseyes, 0))
+          ),
+          clearCount: Math.max(local.clearCount, Math.floor(sanitizeNumber(sr.clearCount, 0))),
+        };
+      }
+    }
+
+    saveProfile(this.profile);
+  }
+
   public recordEndlessWaveClear(
     waveCleared: number,
     cumulativeScore: number,
