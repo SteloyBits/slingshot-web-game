@@ -12,6 +12,11 @@ const KNOCK_DISPLACEMENT = 1.15;
 const KNOCK_ANGLE_DEG = 28;
 const KNOCK_DROP = 0.75;
 
+export interface BossUpdateResult {
+  newlyKnocked: number;
+  explosions: THREE.Vector3[];
+}
+
 interface BossBlock {
   mesh: THREE.Mesh;
   body: RAPIER.RigidBody;
@@ -19,6 +24,8 @@ interface BossBlock {
   initialPos: THREE.Vector3;
   initialQuat: THREE.Quaternion;
   knocked: boolean;
+  explosive: boolean;
+  detonated: boolean;
 }
 
 function getSafeMaterialPhysics(kind: TowerMaterial) {
@@ -31,6 +38,7 @@ export class BossTower {
   private readonly blocks: BossBlock[] = [];
   private readonly plinthBody: RAPIER.RigidBody;
   private readonly plinthMat: THREE.MeshStandardMaterial;
+  private readonly explosiveMat: THREE.MeshStandardMaterial;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials = new Map<TowerMaterial, THREE.MeshStandardMaterial>();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -38,7 +46,9 @@ export class BossTower {
   private readonly tmpLocalA = new THREE.Vector3();
   private readonly tmpLocalB = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
+  private readonly maxY: number;
   private knockedCount = 0;
+  private elapsed = 0;
   private disposed = false;
 
   constructor(
@@ -48,18 +58,30 @@ export class BossTower {
   ) {
     this.definition = definition;
 
-    // Footprint for the plinth
+    this.explosiveMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      roughness: 0.32,
+      metalness: 0.25,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.65,
+    });
+
+    // Footprint & height for the plinth and camera framing
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
     let maxZ = -Infinity;
+    let maxTopY = 0;
     for (const b of definition.blocks) {
       const r = Math.hypot(b.sx, b.sz) * 0.5;
       minX = Math.min(minX, b.x - r);
       maxX = Math.max(maxX, b.x + r);
       minZ = Math.min(minZ, b.z - r);
       maxZ = Math.max(maxZ, b.z + r);
+      maxTopY = Math.max(maxTopY, b.y + b.sy * 0.5 + PLINTH_HEIGHT);
     }
+    this.maxY = maxTopY;
+
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
     const hx = (maxX - minX) / 2 + PLINTH_MARGIN;
@@ -67,7 +89,11 @@ export class BossTower {
 
     const plinthGeo = new THREE.BoxGeometry(hx * 2, PLINTH_HEIGHT, hz * 2);
     this.geometries.push(plinthGeo);
-    this.plinthMat = new THREE.MeshStandardMaterial({ color: 0x5b6472, roughness: 0.92, metalness: 0.05 });
+    this.plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x5b6472,
+      roughness: 0.92,
+      metalness: 0.05,
+    });
     const plinthMesh = new THREE.Mesh(plinthGeo, this.plinthMat);
     plinthMesh.position.set(cx, PLINTH_HEIGHT / 2, cz);
     plinthMesh.receiveShadow = true;
@@ -87,10 +113,11 @@ export class BossTower {
       const euler = new THREE.Euler(b.rotX ?? 0, b.rotY ?? 0, b.rotZ ?? 0, 'XYZ');
       const quat = new THREE.Quaternion().setFromEuler(euler);
       const pos = new THREE.Vector3(b.x, b.y + PLINTH_HEIGHT, b.z);
+      const isExplosive = Boolean(b.explosive);
 
       const geo = new THREE.BoxGeometry(b.sx, b.sy, b.sz);
       this.geometries.push(geo);
-      const mesh = new THREE.Mesh(geo, this.getMaterial(b.material));
+      const mesh = new THREE.Mesh(geo, isExplosive ? this.explosiveMat : this.getMaterial(b.material));
       mesh.position.copy(pos);
       mesh.quaternion.copy(quat);
       mesh.castShadow = true;
@@ -119,10 +146,16 @@ export class BossTower {
         initialPos: pos,
         initialQuat: quat,
         knocked: false,
+        explosive: isExplosive,
+        detonated: false,
       });
     }
 
     scene.add(this.group);
+  }
+
+  public getTowerHeight(): number {
+    return this.maxY;
   }
 
   private getMaterial(kind: TowerMaterial): THREE.MeshStandardMaterial {
@@ -146,6 +179,7 @@ export class BossTower {
 
     let bestT = Infinity;
     for (const blk of this.blocks) {
+      if (blk.detonated) continue;
       const pos = blk.mesh.position;
       this.tmpInvQuat.copy(blk.mesh.quaternion).invert();
 
@@ -200,27 +234,79 @@ export class BossTower {
     return null;
   }
 
-  /** Sync meshes to physics and count newly knocked blocks. Returns how many were knocked this call. */
-  public update(): number {
+  private detonateBlock(source: BossBlock, blastCenter: THREE.Vector3): void {
+    source.detonated = true;
+    if (!source.knocked) {
+      source.knocked = true;
+      this.knockedCount++;
+    }
+    source.mesh.visible = false;
+    this.world.removeRigidBody(source.body);
+
+    // Apply fiery radial blast impulse to nearby tower blocks
+    const blastRadius = 7.5;
+    for (const other of this.blocks) {
+      if (other === source || other.detonated) continue;
+      const ot = other.body.translation();
+      const dx = ot.x - blastCenter.x;
+      const dy = ot.y - blastCenter.y;
+      const dz = ot.z - blastCenter.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > blastRadius || dist < 0.001) continue;
+
+      const falloff = 1 - dist / blastRadius;
+      const mass = Math.max(0.5, other.body.mass());
+      const strength = falloff * mass * 16.5;
+      other.body.applyImpulse(
+        {
+          x: (dx / dist) * strength,
+          y: ((dy / dist) * 0.65 + 0.55) * strength,
+          z: (dz / dist) * strength,
+        },
+        true
+      );
+    }
+  }
+
+  /** Sync meshes to physics, detonate disturbed oil casks, and count newly knocked blocks. */
+  public update(dt = 1 / 60): BossUpdateResult {
+    this.elapsed += dt;
+    this.explosiveMat.emissiveIntensity = 0.55 + Math.sin(this.elapsed * 6.5) * 0.3;
+
     let newlyKnocked = 0;
+    const explosions: THREE.Vector3[] = [];
+
     for (const blk of this.blocks) {
+      if (blk.detonated) continue;
+
       const t = blk.body.translation();
       const r = blk.body.rotation();
       blk.mesh.position.set(t.x, t.y, t.z);
       blk.mesh.quaternion.set(r.x, r.y, r.z, r.w);
 
-      if (blk.knocked) continue;
       const disp = blk.mesh.position.distanceTo(blk.initialPos);
       const drop = Math.max(0, blk.initialPos.y - t.y);
       this.tmpQuat.set(r.x, r.y, r.z, r.w);
       const angleDeg = THREE.MathUtils.radToDeg(this.tmpQuat.angleTo(blk.initialQuat));
+
+      // Explosive oil casks detonate as soon as jarred or struck
+      if (blk.explosive && (disp > 0.35 || angleDeg > 16 || drop > 0.3)) {
+        const blastPos = blk.mesh.position.clone();
+        const wasKnocked = blk.knocked;
+        this.detonateBlock(blk, blastPos);
+        if (!wasKnocked) newlyKnocked++;
+        explosions.push(blastPos);
+        continue;
+      }
+
+      if (blk.knocked) continue;
       if (disp > KNOCK_DISPLACEMENT || angleDeg > KNOCK_ANGLE_DEG || drop > KNOCK_DROP) {
         blk.knocked = true;
         this.knockedCount++;
         newlyKnocked++;
       }
     }
-    return newlyKnocked;
+    return { newlyKnocked, explosions };
   }
 
   public getKnockedFraction(): number {
@@ -236,13 +322,16 @@ export class BossTower {
     this.disposed = true;
 
     for (const blk of this.blocks) {
-      this.world.removeRigidBody(blk.body);
+      if (!blk.detonated) {
+        this.world.removeRigidBody(blk.body);
+      }
     }
     this.world.removeRigidBody(this.plinthBody);
     this.scene.remove(this.group);
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials.values()) m.dispose();
     this.plinthMat.dispose();
+    this.explosiveMat.dispose();
     this.blocks.length = 0;
   }
 }

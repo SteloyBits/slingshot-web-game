@@ -14,6 +14,9 @@ export class SlingshotRig {
   public readonly rightTip = new THREE.Vector3(0.62, 2.45, 0);
   public readonly restPouchPos = new THREE.Vector3(0, 2.26, 0.18);
 
+  private readonly woodMat: THREE.MeshStandardMaterial;
+  private readonly leatherMat: THREE.MeshStandardMaterial;
+  private readonly brassMat: THREE.MeshStandardMaterial;
   private readonly leftBand: THREE.Mesh;
   private readonly rightBand: THREE.Mesh;
   private readonly leftBandMat: THREE.MeshStandardMaterial;
@@ -40,21 +43,24 @@ export class SlingshotRig {
 
   constructor(scene: THREE.Scene) {
     const woodTex = createWoodTexture();
-    const woodMat = new THREE.MeshStandardMaterial({
+    this.woodMat = new THREE.MeshStandardMaterial({
       map: woodTex,
       roughness: 0.72,
       metalness: 0.06,
     });
-    const leatherMat = new THREE.MeshStandardMaterial({
+    this.leatherMat = new THREE.MeshStandardMaterial({
       color: 0x3b2314,
       roughness: 0.85,
       metalness: 0.05,
     });
-    const brassMat = new THREE.MeshStandardMaterial({
+    this.brassMat = new THREE.MeshStandardMaterial({
       color: 0xd4a34a,
       roughness: 0.3,
       metalness: 0.82,
     });
+    const woodMat = this.woodMat;
+    const leatherMat = this.leatherMat;
+    const brassMat = this.brassMat;
     const baseStoneMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
       roughness: 0.85,
@@ -222,6 +228,62 @@ export class SlingshotRig {
   public setBossAmmo(isBoss: boolean): void {
     this.loadedBall.material = isBoss ? this.bossBallMat : this.standardBallMat;
     this.loadedBall.scale.setScalar(isBoss ? 0.24 / 0.18 : 1);
+  }
+
+  /** Cosmetic slingshot finish unlocked purely through earned Skill Rank stars. */
+  public applyRankTheme(rankTitle: string): void {
+    switch (rankTitle) {
+      case 'Marksman':
+        // Brass-Inlaid Walnut
+        this.woodMat.color.setHex(0x8a5634);
+        this.woodMat.roughness = 0.58;
+        this.woodMat.metalness = 0.1;
+        this.woodMat.emissive.setHex(0x000000);
+        this.woodMat.emissiveIntensity = 0;
+        this.leatherMat.color.setHex(0x451a03);
+        this.brassMat.color.setHex(0xf59e0b);
+        break;
+      case 'Sharpshooter':
+        // Obsidian Carbon Fork
+        this.woodMat.color.setHex(0x273449);
+        this.woodMat.roughness = 0.36;
+        this.woodMat.metalness = 0.58;
+        this.woodMat.emissive.setHex(0x0ea5e9);
+        this.woodMat.emissiveIntensity = 0.08;
+        this.leatherMat.color.setHex(0x0f172a);
+        this.brassMat.color.setHex(0xe2e8f0);
+        break;
+      case 'Deadeye':
+        // Gilded Ivory Fork
+        this.woodMat.color.setHex(0xf1e8d6);
+        this.woodMat.roughness = 0.32;
+        this.woodMat.metalness = 0.22;
+        this.woodMat.emissive.setHex(0xb45309);
+        this.woodMat.emissiveIntensity = 0.06;
+        this.leatherMat.color.setHex(0x7f1d1d);
+        this.brassMat.color.setHex(0xfacc15);
+        break;
+      case 'Grandmaster':
+        // Celestial Jade Fork
+        this.woodMat.color.setHex(0x10b981);
+        this.woodMat.roughness = 0.26;
+        this.woodMat.metalness = 0.38;
+        this.woodMat.emissive.setHex(0x047857);
+        this.woodMat.emissiveIntensity = 0.28;
+        this.leatherMat.color.setHex(0x1e1b4b);
+        this.brassMat.color.setHex(0xfde047);
+        break;
+      default:
+        // Novice — Natural Ashwood Fork
+        this.woodMat.color.setHex(0xffffff);
+        this.woodMat.roughness = 0.72;
+        this.woodMat.metalness = 0.06;
+        this.woodMat.emissive.setHex(0x000000);
+        this.woodMat.emissiveIntensity = 0;
+        this.leatherMat.color.setHex(0x3b2314);
+        this.brassMat.color.setHex(0xd4a34a);
+        break;
+    }
   }
 
   public setGhostArc(points: THREE.Vector3[]): void {

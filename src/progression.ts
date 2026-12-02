@@ -1,5 +1,5 @@
 import './progression.css';
-import { BOSS_STAGE_META, LEVELS, TOTAL_LEVELS } from './levels';
+import { CAMPAIGN_STAGES, TOTAL_CAMPAIGN_STAGES } from './levels';
 
 export interface StageRecord {
   cleared: boolean;
@@ -17,10 +17,12 @@ export interface PlayerProfile {
   totalHits: number;
   totalBullseyes: number;
   longestStreak: number;
+  bestEndlessWave: number;
+  bestEndlessScore: number;
 }
 
 export interface StageRunResult {
-  stageNumber: number; // 1..TOTAL_LEVELS or BOSS_STAGE_META.level (4)
+  stageNumber: number; // 1..TOTAL_CAMPAIGN_STAGES
   isBoss: boolean;
   stageName: string;
   score: number;
@@ -46,6 +48,7 @@ export interface StageEvaluation {
 
 export interface SkillRankInfo {
   title: string;
+  slingshotSkin: string;
   totalStars: number;
   maxStars: number;
   nextTitle: string | null;
@@ -56,19 +59,21 @@ export interface StageFlowCallbacks {
   onSelectStage: (stageNumber: number) => void;
   onReplayStage: (stageNumber: number) => void;
   onNextStage: (nextStageNumber: number) => void;
+  onStartEndless: () => void;
   onModalStateChange?: (isOpen: boolean) => void;
 }
 
-const PROFILE_STORAGE_KEY = 'slingshot-3d:profile:v1';
-const TOTAL_STAGES = TOTAL_LEVELS + 1; // Levels 1-6 + Boss Stage 7
-const MAX_TOTAL_STARS = TOTAL_STAGES * 3;
+const PROFILE_STORAGE_KEY = 'slingshot-3d:profile:v2';
+const LEGACY_STORAGE_KEY = 'slingshot-3d:profile:v1';
+const TOTAL_STAGES = TOTAL_CAMPAIGN_STAGES; // 10 stages (8 disk + 2 bosses)
+const MAX_TOTAL_STARS = TOTAL_STAGES * 3; // 30 ★
 
-const RANK_TIERS: ReadonlyArray<{ minStars: number; title: string }> = [
-  { minStars: 0, title: 'Novice' },
-  { minStars: 4, title: 'Marksman' },
-  { minStars: 9, title: 'Sharpshooter' },
-  { minStars: 14, title: 'Deadeye' },
-  { minStars: 19, title: 'Grandmaster' },
+const RANK_TIERS: ReadonlyArray<{ minStars: number; title: string; slingshotSkin: string }> = [
+  { minStars: 0, title: 'Novice', slingshotSkin: 'Ashwood Fork' },
+  { minStars: 6, title: 'Marksman', slingshotSkin: 'Brass-Inlaid Walnut' },
+  { minStars: 12, title: 'Sharpshooter', slingshotSkin: 'Obsidian Carbon Fork' },
+  { minStars: 19, title: 'Deadeye', slingshotSkin: 'Gilded Ivory Fork' },
+  { minStars: 26, title: 'Grandmaster', slingshotSkin: 'Celestial Jade Fork' },
 ];
 
 function createEmptyStageRecord(): StageRecord {
@@ -94,6 +99,8 @@ function createDefaultProfile(): PlayerProfile {
     totalHits: 0,
     totalBullseyes: 0,
     longestStreak: 0,
+    bestEndlessWave: 0,
+    bestEndlessScore: 0,
   };
 }
 
@@ -106,7 +113,9 @@ function loadProfile(): PlayerProfile {
   const base = createDefaultProfile();
   try {
     if (typeof window === 'undefined' || !window.localStorage) return base;
-    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(PROFILE_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return base;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) return base;
@@ -116,6 +125,8 @@ function loadProfile(): PlayerProfile {
     base.totalHits = Math.floor(sanitizeNumber(rec.totalHits, 0));
     base.totalBullseyes = Math.floor(sanitizeNumber(rec.totalBullseyes, 0));
     base.longestStreak = Math.floor(sanitizeNumber(rec.longestStreak, 0));
+    base.bestEndlessWave = Math.floor(sanitizeNumber(rec.bestEndlessWave, 0));
+    base.bestEndlessScore = Math.floor(sanitizeNumber(rec.bestEndlessScore, 0));
 
     if (typeof rec.stages === 'object' && rec.stages !== null) {
       const stagesObj = rec.stages as Record<string, unknown>;
@@ -170,6 +181,7 @@ export function computeSkillRank(profile: PlayerProfile): SkillRankInfo {
   const nextTier = currentIdx + 1 < RANK_TIERS.length ? RANK_TIERS[currentIdx + 1] : null;
   return {
     title: RANK_TIERS[currentIdx].title,
+    slingshotSkin: RANK_TIERS[currentIdx].slingshotSkin,
     totalStars,
     maxStars: MAX_TOTAL_STARS,
     nextTitle: nextTier ? nextTier.title : null,
@@ -182,7 +194,7 @@ function evaluateRun(run: StageRunResult): { stars: number; accuracyPct: number;
     run.shotsTaken > 0 ? Math.min(100, Math.round((run.hits / run.shotsTaken) * 100)) : 100;
 
   if (run.isBoss) {
-    const twoStarLimit = run.twoStarShots ?? BOSS_STAGE_META.twoStarShots;
+    const twoStarLimit = run.twoStarShots ?? 5;
     let stars = 1;
     if (run.shotsTaken <= run.parShots) {
       stars = 3;
@@ -198,12 +210,12 @@ function evaluateRun(run: StageRunResult): { stars: number; accuracyPct: number;
       nudgeText = `${diff} shot${diff === 1 ? '' : 's'} away from ★★★ (Par ${run.parShots})!`;
     } else {
       const diff = run.shotsTaken - twoStarLimit;
-      nudgeText = `Aim for lower stone legs — ${diff} fewer shot${diff === 1 ? '' : 's'} for ★★!`;
+      nudgeText = `Target lower supports — ${diff} fewer shot${diff === 1 ? '' : 's'} for ★★!`;
     }
     return { stars, accuracyPct, nudgeText };
   }
 
-  // Regular target levels (infinite shots, graded on Par + Accuracy + Bullseyes)
+  // Regular target stages (infinite shots, graded on Par + Accuracy + Bullseyes)
   const metParShots = run.shotsTaken <= run.parShots;
   const metBullseyes = run.bullseyes >= run.parBullseyes;
   let stars = 1;
@@ -259,6 +271,7 @@ export class ProgressionManager {
   private readonly modalEl: HTMLDivElement;
   private activeView: 'none' | 'summary' | 'stages' = 'none';
   private activeStageNumber = 1;
+  private isCurrentlyEndless = false;
   private currentSummaryStage = 1;
   private currentNextStage = 2;
 
@@ -328,6 +341,28 @@ export class ProgressionManager {
     return this.profile.stages[stageNumber] ?? createEmptyStageRecord();
   }
 
+  public recordEndlessWaveClear(
+    waveCleared: number,
+    cumulativeScore: number,
+    waveShots: number,
+    waveHits: number,
+    waveBullseyes: number,
+    maxStreak: number
+  ): { isNewBestWave: boolean; isNewBestScore: boolean } {
+    const isNewBestWave = waveCleared > this.profile.bestEndlessWave;
+    const isNewBestScore = cumulativeScore > this.profile.bestEndlessScore;
+
+    this.profile.bestEndlessWave = Math.max(this.profile.bestEndlessWave, waveCleared);
+    this.profile.bestEndlessScore = Math.max(this.profile.bestEndlessScore, cumulativeScore);
+    this.profile.totalShots += waveShots;
+    this.profile.totalHits += waveHits;
+    this.profile.totalBullseyes += waveBullseyes;
+    this.profile.longestStreak = Math.max(this.profile.longestStreak, maxStreak);
+
+    saveProfile(this.profile);
+    return { isNewBestWave, isNewBestScore };
+  }
+
   public recordStageClear(run: StageRunResult): StageEvaluation {
     const { stars, accuracyPct, nudgeText } = evaluateRun(run);
     const prev = this.profile.stages[run.stageNumber] ?? createEmptyStageRecord();
@@ -377,7 +412,11 @@ export class ProgressionManager {
 
     const badge = document.createElement('div');
     badge.className = 'prog-eyebrow';
-    badge.textContent = run.isBoss ? 'BOSS TOPPLED' : `STAGE ${run.stageNumber} CLEARED`;
+    badge.textContent = run.isBoss
+      ? run.stageNumber === TOTAL_STAGES
+        ? 'FINAL BOSS TOPPLED'
+        : 'MID-BOSS TOPPLED'
+      : `STAGE ${run.stageNumber} CLEARED`;
 
     const title = document.createElement('h2');
     title.className = 'prog-title';
@@ -385,7 +424,6 @@ export class ProgressionManager {
 
     header.append(badge, title);
 
-    // Animated 3-Star row
     const starsRow = document.createElement('div');
     starsRow.className = 'prog-stars-row';
     starsRow.setAttribute('aria-label', `${evaluation.stars} out of 3 stars`);
@@ -393,12 +431,10 @@ export class ProgressionManager {
       starsRow.appendChild(createStarSpan(i <= evaluation.stars, true, (i - 1) * 140));
     }
 
-    // Zeigarnik micro-nudge pill
     const nudge = document.createElement('div');
     nudge.className = `prog-nudge ${evaluation.stars === 3 ? 'is-perfect' : ''}`;
     nudge.textContent = evaluation.nudgeText;
 
-    // Stat tiles
     const statsGrid = document.createElement('div');
     statsGrid.className = 'prog-stats-grid';
 
@@ -418,28 +454,15 @@ export class ProgressionManager {
         run.isBoss ? `${run.maxStreak}×` : `${evaluation.accuracyPct}%`
       ),
       this.createStatTile(
-        run.isBoss ? 'RANK' : 'BULLSEYES',
-        run.isBoss ? evaluation.rank.title : `${run.bullseyes}`
+        run.isBoss ? 'FORK SKIN' : 'BULLSEYES',
+        run.isBoss ? evaluation.rank.slingshotSkin : `${run.bullseyes}`
       )
     );
 
-    // Rank progress bar
     const rankBox = this.createRankBar(evaluation.rank);
 
-    // Action buttons
     const actions = document.createElement('div');
     actions.className = 'prog-actions';
-
-    const replayBtn = document.createElement('button');
-    replayBtn.type = 'button';
-    replayBtn.className = 'prog-btn prog-btn--secondary';
-    replayBtn.textContent = evaluation.stars < 3 ? 'Replay for ★★★ (R)' : 'Replay Stage (R)';
-    replayBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const stage = this.currentSummaryStage;
-      this.close();
-      this.callbacks.onReplayStage(stage);
-    });
 
     const stagesBtn = document.createElement('button');
     stagesBtn.type = 'button';
@@ -447,24 +470,44 @@ export class ProgressionManager {
     stagesBtn.textContent = 'Stages';
     stagesBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.openStageSelect(this.currentSummaryStage);
+      this.openStageSelect(this.currentSummaryStage, false);
+    });
+
+    const replayBtn = document.createElement('button');
+    replayBtn.type = 'button';
+    replayBtn.className = 'prog-btn prog-btn--secondary';
+    replayBtn.textContent = evaluation.stars < 3 ? 'Replay for ★★★ (R)' : 'Replay (R)';
+    replayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const stage = this.currentSummaryStage;
+      this.close();
+      this.callbacks.onReplayStage(stage);
     });
 
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'prog-btn prog-btn--primary';
-    nextBtn.textContent =
-      run.stageNumber < TOTAL_STAGES
-        ? run.stageNumber === TOTAL_LEVELS
-          ? 'Challenge Boss →'
-          : `Next Stage →`
-        : 'Play Again (Stage 1) →';
-    nextBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const next = this.currentNextStage;
-      this.close();
-      this.callbacks.onNextStage(next);
-    });
+
+    if (run.stageNumber < TOTAL_STAGES) {
+      const nextStageDef = CAMPAIGN_STAGES[run.stageNumber];
+      nextBtn.textContent =
+        nextStageDef.stageType === 'boss'
+          ? `Challenge ${nextStageDef.name} →`
+          : `Stage ${nextStageDef.level} →`;
+      nextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = this.currentNextStage;
+        this.close();
+        this.callbacks.onNextStage(next);
+      });
+    } else {
+      nextBtn.textContent = 'Try Endless Mode →';
+      nextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.close();
+        this.callbacks.onStartEndless();
+      });
+    }
 
     actions.append(stagesBtn, replayBtn, nextBtn);
 
@@ -472,8 +515,9 @@ export class ProgressionManager {
     this.openBackdrop();
   }
 
-  public openStageSelect(currentStageNumber: number): void {
+  public openStageSelect(currentStageNumber: number, isEndless = false): void {
     this.activeStageNumber = currentStageNumber;
+    this.isCurrentlyEndless = isEndless;
     this.activeView = 'stages';
     this.modalEl.textContent = '';
 
@@ -483,7 +527,7 @@ export class ProgressionManager {
     const titleWrap = document.createElement('div');
     const eyebrow = document.createElement('div');
     eyebrow.className = 'prog-eyebrow';
-    eyebrow.textContent = 'SELECT STAGE';
+    eyebrow.textContent = '10-STAGE CAMPAIGN & ENDLESS MODE';
     const title = document.createElement('h2');
     title.className = 'prog-title';
     title.textContent = 'Range Mastery';
@@ -504,36 +548,66 @@ export class ProgressionManager {
     const rank = this.getRank();
     const rankBox = this.createRankBar(rank);
 
+    // Featured Endless Mastery Mode card
+    const endlessCard = document.createElement('button');
+    endlessCard.type = 'button';
+    endlessCard.className = `prog-stage-card is-endless${this.isCurrentlyEndless ? ' is-current' : ''}`;
+
+    const eLeft = document.createElement('div');
+    eLeft.className = 'prog-stage-info';
+    const eLabel = document.createElement('div');
+    eLabel.className = 'prog-stage-label prog-stage-label--endless';
+    eLabel.textContent = this.isCurrentlyEndless
+      ? 'ENDLESS MASTERY · PLAYING'
+      : 'ENDLESS MASTERY MODE';
+    const eName = document.createElement('div');
+    eName.className = 'prog-stage-name';
+    eName.textContent = 'Procedural Infinite Range';
+    const eSub = document.createElement('div');
+    eSub.className = 'prog-stage-sub';
+    eSub.textContent = 'Escalating seeded waves, shifting winds & Par efficiency bonuses';
+    eLeft.append(eLabel, eName, eSub);
+
+    const eRight = document.createElement('div');
+    eRight.className = 'prog-stage-meta';
+    const eBestWave = document.createElement('div');
+    eBestWave.className = 'prog-endless-badge';
+    eBestWave.textContent =
+      this.profile.bestEndlessWave > 0 ? `Wave ${this.profile.bestEndlessWave}` : 'Play ∞';
+    const eBestScore = document.createElement('div');
+    eBestScore.className = 'prog-stage-best';
+    eBestScore.textContent =
+      this.profile.bestEndlessScore > 0 ? `Best ${this.profile.bestEndlessScore}` : 'Infinite shots';
+    eRight.append(eBestWave, eBestScore);
+    endlessCard.append(eLeft, eRight);
+
+    endlessCard.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+      this.callbacks.onStartEndless();
+    });
+
+    // All 10 Campaign stages
     const list = document.createElement('div');
     list.className = 'prog-stage-list';
 
-    for (const def of LEVELS) {
-      const rec = this.getStageRecord(def.level);
+    for (const stage of CAMPAIGN_STAGES) {
+      const rec = this.getStageRecord(stage.level);
+      const isBoss = stage.stageType === 'boss';
       list.appendChild(
         this.createStageCard({
-          stageNumber: def.level,
-          label: `Stage ${def.level}`,
-          name: def.name,
-          subtitle: `Par ${def.parShots} shots · ${def.parBullseyes} bullseye${def.parBullseyes === 1 ? '' : 's'} for ★★★`,
+          stageNumber: stage.level,
+          label: isBoss ? stage.bossLabel : `Stage ${stage.level}`,
+          name: stage.name,
+          subtitle: isBoss
+            ? stage.subtitle
+            : `Par ${stage.parShots} · ${stage.parBullseyes} bullseye${stage.parBullseyes === 1 ? '' : 's'} · Guide ${Math.round(stage.guideFraction * 100)}%`,
           record: rec,
-          isBoss: false,
-          isCurrent: def.level === this.activeStageNumber,
+          isBoss,
+          isCurrent: !this.isCurrentlyEndless && stage.level === this.activeStageNumber,
         })
       );
     }
-
-    const bossRec = this.getStageRecord(BOSS_STAGE_META.level);
-    list.appendChild(
-      this.createStageCard({
-        stageNumber: BOSS_STAGE_META.level,
-        label: 'Boss Stage',
-        name: BOSS_STAGE_META.name,
-        subtitle: `90-block pagoda · Topple in ≤ ${BOSS_STAGE_META.parShots} shots for ★★★`,
-        record: bossRec,
-        isBoss: true,
-        isCurrent: BOSS_STAGE_META.level === this.activeStageNumber,
-      })
-    );
 
     const lifetime = document.createElement('div');
     lifetime.className = 'prog-lifetime';
@@ -543,7 +617,7 @@ export class ProgressionManager {
         : 0;
     lifetime.textContent = `Career: ${this.profile.totalBullseyes} Bullseyes · Best Streak ${this.profile.longestStreak}× · ${overallAcc}% Hit Rate`;
 
-    this.modalEl.append(topBar, rankBox, list, lifetime);
+    this.modalEl.append(topBar, rankBox, endlessCard, list, lifetime);
     this.openBackdrop();
   }
 
@@ -637,7 +711,7 @@ export class ProgressionManager {
 
     const left = document.createElement('span');
     left.className = 'prog-rank-title';
-    left.textContent = `Rank: ${rank.title}`;
+    left.textContent = `${rank.title} · ${rank.slingshotSkin}`;
 
     const right = document.createElement('span');
     right.className = 'prog-rank-next';

@@ -17,6 +17,8 @@ export interface TowerBlock {
   rotZ?: number;
   /** Structural material controlling density, friction, restitution, and visual look */
   material: TowerMaterial;
+  /** Optional explosive oil-cask block that detonates with radial impulse when disturbed */
+  explosive?: boolean;
 }
 
 export interface BossTowerDefinition {

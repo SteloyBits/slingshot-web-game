@@ -1,11 +1,11 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import {
-  LevelDefinition,
+  DiskStageDefinition,
   LevelTargetSpec,
   TargetKind,
   TargetMovePattern,
-  getLevelDefinition,
+  getCampaignStage,
 } from './levels';
 import { TargetPreviewCollider } from './slingshot';
 import {
@@ -120,15 +120,22 @@ export class TargetManager {
     this.scene.add(this.group);
   }
 
-  public spawnLevel(levelNumber: number): LevelDefinition {
+  public spawnDefinition(definition: DiskStageDefinition): DiskStageDefinition {
     this.clear();
     this.elapsedTime = 0;
 
-    const definition = getLevelDefinition(levelNumber);
     for (const spec of definition.targets) {
       this.createTarget(spec);
     }
     return definition;
+  }
+
+  public spawnLevel(stageNumber: number): DiskStageDefinition {
+    const stage = getCampaignStage(stageNumber);
+    if (stage.stageType !== 'disks') {
+      throw new Error(`Stage ${stageNumber} is a boss stage, not a disk stage.`);
+    }
+    return this.spawnDefinition(stage);
   }
 
   private getInitialFaceTexture(spec: LevelTargetSpec, kind: TargetKind): THREE.CanvasTexture {
