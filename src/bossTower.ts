@@ -242,6 +242,9 @@ export const BOSS_TOWER: BossTowerDefinition = {
   description:
     'A slender stone sky archway carrying zero-twist asymmetric cantilevered pagoda decks, multi-eave open galleries, pitched upturned eaves, and towering rotated gold-and-iron crown spires.',
   centerZ: CENTER_Z,
+  footingMaxY: 16.6,
+  fragileMinY: 28.2,
+  barrageHitsRequired: 7,
   blocks: buildTower(),
 };
 

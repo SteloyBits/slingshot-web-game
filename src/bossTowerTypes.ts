@@ -19,12 +19,20 @@ export interface TowerBlock {
   material: TowerMaterial;
   /** Optional explosive oil-cask block that detonates with radial impulse when disturbed */
   explosive?: boolean;
+  /** Optional flag marking a precarious upper ornament/battlement that shakes loose on base tremors */
+  fragile?: boolean;
 }
 
 export interface BossTowerDefinition {
   name: string;
   description: string;
   centerZ: number;
+  /** Blocks with bottom Y below this threshold form the rigid rooted foundation footings */
+  footingMaxY?: number;
+  /** Blocks with bottom Y at or above this threshold behave as fragile upper stackings */
+  fragileMinY?: number;
+  /** Number of rapid high-power base hits required within the barrage window to unroot footings */
+  barrageHitsRequired?: number;
   blocks: TowerBlock[];
 }
 

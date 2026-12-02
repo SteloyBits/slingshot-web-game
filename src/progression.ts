@@ -210,7 +210,7 @@ function evaluateRun(run: StageRunResult): { stars: number; accuracyPct: number;
       nudgeText = `${diff} shot${diff === 1 ? '' : 's'} away from ★★★ (Par ${run.parShots})!`;
     } else {
       const diff = run.shotsTaken - twoStarLimit;
-      nudgeText = `Target lower supports — ${diff} fewer shot${diff === 1 ? '' : 's'} for ★★!`;
+      nudgeText = `Unroot footings with a fast barrage — ${diff} fewer shot${diff === 1 ? '' : 's'} for ★★!`;
     }
     return { stars, accuracyPct, nudgeText };
   }

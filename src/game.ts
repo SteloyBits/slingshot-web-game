@@ -28,9 +28,11 @@ interface Projectile {
   collider: RAPIER.Collider;
   prevPos: THREE.Vector3;
   age: number;
+  preStepSpeed: number;
   hasHitTarget: boolean;
   missResolved: boolean;
   deflectedByShield: boolean;
+  registeredBaseHit: boolean;
   hitTargetIds: Set<number>;
   grazedTargetIds: Set<number>;
   trailAccum: number;
@@ -47,10 +49,11 @@ const MIN_LAUNCH_SPEED = 18;
 const MAX_LAUNCH_SPEED = 56;
 const RELOAD_DELAY = 0.22;
 
-/** Fraction of tower blocks that must be knocked down (eval_tower.mjs criteria) to defeat a boss. */
-const BOSS_WIN_FRACTION = 0.65;
+/** Fraction of tower blocks that must be knocked down to defeat a fortified boss. */
+const BOSS_WIN_FRACTION = 0.8;
+const BOSS_PROJECTILE_DENSITY = 5.2;
 const BOSS_POINTS_PER_BLOCK = 20;
-const BOSS_DEFEAT_BONUS = 2000;
+const BOSS_DEFEAT_BONUS = 2500;
 
 interface CameraPose {
   fov: number;
@@ -226,6 +229,9 @@ export class SlingshotGame {
   private readonly chargePanelEl: HTMLElement;
   private readonly chargeFillEl: HTMLElement;
   private readonly powerPctEl: HTMLElement;
+  private readonly barragePanelEl: HTMLElement | null;
+  private readonly barrageFillEl: HTMLElement | null;
+  private readonly barrageStatusEl: HTMLElement | null;
   private readonly windPillEl: HTMLElement | null;
   private readonly windArrowEl: HTMLElement | null;
   private readonly windSpeedEl: HTMLElement | null;
@@ -246,6 +252,9 @@ export class SlingshotGame {
     this.chargePanelEl = document.getElementById('charge-panel')!;
     this.chargeFillEl = document.getElementById('charge-fill')!;
     this.powerPctEl = document.getElementById('power-pct')!;
+    this.barragePanelEl = document.getElementById('barrage-panel');
+    this.barrageFillEl = document.getElementById('barrage-fill');
+    this.barrageStatusEl = document.getElementById('barrage-status');
     this.windPillEl = document.getElementById('wind-pill');
     this.windArrowEl = document.getElementById('wind-arrow');
     this.windSpeedEl = document.getElementById('wind-speed');
@@ -736,7 +745,7 @@ export class SlingshotGame {
   private spawnProjectile(origin: THREE.Vector3, velocity: THREE.Vector3): void {
     const inBoss = this.boss !== null;
     const radius = inBoss ? BOSS_PHYSICS_CONFIG.projectileRadius : PROJECTILE_RADIUS;
-    const density = inBoss ? BOSS_PHYSICS_CONFIG.projectileDensity : 3.2;
+    const density = inBoss ? BOSS_PROJECTILE_DENSITY : 3.2;
 
     const mesh = new THREE.Mesh(
       inBoss ? this.bossProjectileGeo : this.projectileGeo,
@@ -772,9 +781,11 @@ export class SlingshotGame {
       collider,
       prevPos: origin.clone(),
       age: 0,
+      preStepSpeed: velocity.length(),
       hasHitTarget: false,
       missResolved: false,
       deflectedByShield: false,
+      registeredBaseHit: false,
       hitTargetIds: new Set<number>(),
       grazedTargetIds: new Set<number>(),
       trailAccum: 0,
@@ -1141,25 +1152,66 @@ export class SlingshotGame {
     }
   }
 
-  private updateBoss(dt: number): void {
-    if (!this.boss) return;
-    const { newlyKnocked, explosions } = this.boss.update(dt);
+  private updateBarrageHud(): void {
+    if (!this.barragePanelEl || !this.barrageFillEl || !this.barrageStatusEl) return;
+    if (!this.boss) {
+      this.barragePanelEl.classList.add('is-hidden');
+      this.barragePanelEl.classList.remove('is-broken');
+      return;
+    }
 
-    // Explosive oil-cask detonations on Mid-Boss Watchtower!
-    for (const blastPos of explosions) {
+    this.barragePanelEl.classList.remove('is-hidden');
+    const broken = this.boss.isFoundationBroken();
+    this.barragePanelEl.classList.toggle('is-broken', broken);
+    const pct = Math.round(this.boss.getBarrageStrainFraction() * 100);
+    this.barrageFillEl.style.width = `${pct}%`;
+    this.barrageStatusEl.textContent = this.boss.getBarrageText();
+  }
+
+  private handleFootingHit(proj: Projectile): void {
+    if (!this.boss || proj.registeredBaseHit) return;
+    proj.registeredBaseHit = true;
+
+    const p = proj.body.translation();
+    const hitPos = new THREE.Vector3(p.x, p.y, p.z);
+    const outcome = this.boss.registerBaseImpact(hitPos, proj.preStepSpeed);
+
+    if (outcome === 'too-weak') {
+      this.audio.playShieldDeflect();
+      this.particles.spawnRimGraze(hitPos, new THREE.Vector3(0, 0.4, 1).normalize(), false);
+      this.spawnFloatingCallout(hitPos, 'DRAW HARDER!', 'graze');
+    } else if (outcome === 'strained') {
+      this.audio.playArmorCrack();
+      this.particles.spawnArmorCrack(hitPos, 0.9);
+      this.cameraShake = Math.max(this.cameraShake, 0.09);
+      this.spawnFloatingCallout(hitPos, `STRAIN ${this.boss.getBarrageText()}`, 'armor');
+    } else if (outcome === 'shattered') {
       this.audio.playExplosion();
       this.particles.spawnDiskShatter(
-        blastPos,
-        1.4,
-        blastPos,
-        new THREE.Vector3(0, 6, 0),
-        [0xf97316, 0xfef08a, 0xdc2626, 0x1c1917],
+        hitPos,
+        1.6,
+        hitPos,
+        new THREE.Vector3(0, 5, -6),
+        [0xf97316, 0xfef08a, 0x94a3b8, 0x334155],
         true
       );
-      this.particles.spawnShockwave(blastPos, 5.6, 0xf97316);
-      this.cameraShake = 0.28;
+      this.particles.spawnShockwave(hitPos, 6.2, 0xf97316);
+      this.cameraShake = 0.3;
       this.fovPunch = 1.1;
-      this.spawnFloatingCallout(blastPos, 'BOOM! OIL CASK!', 'deadcenter');
+      this.showBanner('Footings Unrooted! Tower Collapsing!', 1800);
+      this.spawnFloatingCallout(hitPos, 'FOOTINGS UNROOTED!', 'deadcenter');
+    }
+    this.updateBarrageHud();
+  }
+
+  private updateBoss(dt: number): void {
+    if (!this.boss) return;
+    const { newlyKnocked, foundationStabilized } = this.boss.update(dt);
+    this.updateBarrageHud();
+
+    if (foundationStabilized && !this.bossDefeated) {
+      this.audio.playShieldDeflect();
+      this.showBanner('Footings Re-Stabilized! Barrage Faster!', 1300);
     }
 
     if (newlyKnocked > 0 && !this.bossDefeated) {
@@ -1168,7 +1220,7 @@ export class SlingshotGame {
       this.totalScore += gained;
       this.audio.playBlockImpact(newlyKnocked);
       if (newlyKnocked >= 2) {
-        this.cameraShake = Math.min(0.26, this.cameraShake + newlyKnocked * 0.018);
+        this.cameraShake = Math.min(0.26, this.cameraShake + newlyKnocked * 0.016);
       }
       this.updateStatsHud();
     }
@@ -1273,12 +1325,32 @@ export class SlingshotGame {
       }
     }
 
+    // Record pre-step speed on projectiles so boss footing impacts measure true incoming velocity
+    for (const proj of this.projectiles) {
+      const v = proj.body.linvel();
+      proj.preStepSpeed = Math.hypot(v.x, v.y, v.z);
+    }
+
     this.world.timestep = dt;
     this.world.step(this.eventQueue);
 
-    // Process Rapier collision events between projectiles, circular disk targets, and iron shields
+    // Process Rapier collision events between projectiles, targets, shields, and rigid boss footings
     this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
       if (!started) return;
+
+      // Rigid boss footing barrage check
+      if (this.boss) {
+        if (this.boss.isFootingCollider(handle1)) {
+          const p2 = this.projectileByCollider.get(handle2);
+          if (p2) this.handleFootingHit(p2);
+          return;
+        }
+        if (this.boss.isFootingCollider(handle2)) {
+          const p1 = this.projectileByCollider.get(handle1);
+          if (p1) this.handleFootingHit(p1);
+          return;
+        }
+      }
 
       // Shield baffle deflection check
       if (this.targets.isShieldCollider(handle1)) {
@@ -1475,6 +1547,7 @@ export class SlingshotGame {
     const mult = this.getStreakMultiplier(this.streak);
     this.streakEl.textContent = mult > 1 ? `${this.streak} (${mult}×)` : String(this.streak);
     this.streakPillEl?.classList.toggle('is-hot-streak', this.streak >= 3);
+    this.updateBarrageHud();
     this.updateStagesButtonLabel();
   }
 

@@ -25,12 +25,12 @@ A browser 3D physics slingshot game built with **Vite**, **Three.js**, and **Rap
 2. **Stage 2 — Gliding Lanes**: 7 disks with 1D horizontal & vertical motion.
 3. **Stage 3 — Depth Perception**: 65% guide (no snap ring) + depth-pulsing Z-target.
 4. **Stage 4 — Crosswind Corridor**: Steady crosswind (`+3.2 m/s²`) read off the arena's 10 fluttering pennants and airborne wind streaks.
-5. **Stage 5 ★ Mid-Boss — Timber Watchtower**: 40-block, 19 m physics tower packed with explosive oil-cask barrels.
+5. **Stage 5 ★ Mid-Boss — Timber Watchtower**: 47-block, 20 m fortified tower with rigid iron-anchored footings and fragile upper battlements (requires a rapid 5-shot footing barrage before strain re-stabilizes, 80% knockdown to clear).
 6. **Stage 6 — Ironclad Foundry**: 2-HP Armored steel disks + Emerald Resonator chain-blast targets with Focus Slow-Mo.
 7. **Stage 7 — Orbit & Aegis**: 2D Orbits, Figure-8s, solid sliding Iron Blocker Shields, Timed Pop-Ups, and Crimson Hazards.
 8. **Stage 8 — Shutter Gallery**: Rapid Pop-Up shutters, shifting gusts, and orbiting Hazard patrols.
 9. **Stage 9 — Grandmaster's Spire**: 20% launch stub, strong gusts, and long-range compound targets up to 44 m.
-10. **Stage 10 ★★ Final Boss — Celestial Cantilever Pagoda**: 90-block, 33 m cantilever tower (winner of a 5-tower headless Rapier evaluation at `74.31 / 100`).
+10. **Stage 10 ★★ Final Boss — Celestial Cantilever Pagoda**: 90-block, 33 m cantilever pagoda with rigid rooted sky-archway footings and fragile rooftop eaves (requires a rapid 7-shot footing barrage before strain re-stabilizes, 80% knockdown to clear).
 - **Endless Mastery Mode**: Escalating seeded procedural waves (`?endless` or via **Stages ★**).
 - **Skill Ranks & Slingshot Finishes**: Earn up to `30 ★` to climb from *Novice (Ashwood)* → *Marksman (Walnut)* → *Sharpshooter (Obsidian Carbon)* → *Deadeye (Gilded Ivory)* → *Grandmaster (Celestial Jade)*.
 

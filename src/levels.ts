@@ -282,17 +282,17 @@ export const CAMPAIGN_STAGES: readonly CampaignStageDefinition[] = [
     ],
   },
 
-  // Stage 5 ★ MID-BOSS: Timber Watchtower with explosive oil-cask blocks!
+  // Stage 5 ★ MID-BOSS: Fortified Timber Watchtower (rooted footings + fragile top battlements!)
   {
     stageType: 'boss',
     level: 5,
     bossId: 'watchtower',
     bossLabel: 'Mid-Boss · Stage 5',
     name: 'Timber Watchtower',
-    subtitle: '40-block watchtower packed with explosive oil casks · ≤ 3 shots for ★★★',
-    parShots: 3,
-    twoStarShots: 5,
-    guideFraction: 0.6,
+    subtitle: 'Anchored footings require a rapid 5-hit barrage to unroot · Topple 80% (Par 7)',
+    parShots: 7,
+    twoStarShots: 11,
+    guideFraction: 0.55,
     showImpactMarker: true,
   },
 
@@ -760,12 +760,12 @@ export const CAMPAIGN_STAGES: readonly CampaignStageDefinition[] = [
     bossId: 'pagoda',
     bossLabel: 'Final Boss · Stage 10',
     name: 'Celestial Cantilever Pagoda',
-    subtitle: '90-block 33 m pagoda under crosswind · Topple in ≤ 3 shots for ★★★',
-    parShots: 3,
-    twoStarShots: 5,
+    subtitle: 'Rooted sky-archway demands a rapid 7-hit barrage under crosswind · Topple 80% (Par 9)',
+    parShots: 9,
+    twoStarShots: 14,
     guideFraction: 0.35,
     showImpactMarker: true,
-    wind: { baseX: 1.6, baseZ: 0 },
+    wind: { baseX: 1.8, baseZ: 0 },
   },
 ];
 
