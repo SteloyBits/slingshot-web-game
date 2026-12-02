@@ -16,12 +16,21 @@ interface ShockwaveRing {
   maxScale: number;
 }
 
+interface TrailPuff {
+  mesh: THREE.Mesh;
+  age: number;
+  lifetime: number;
+  initialRadius: number;
+}
+
 export class ShatterParticleSystem {
   private readonly group = new THREE.Group();
   private readonly shards: ShardParticle[] = [];
   private readonly rings: ShockwaveRing[] = [];
+  private readonly trailPuffs: TrailPuff[] = [];
   private readonly shardGeometries: THREE.BufferGeometry[];
   private readonly ringGeometry: THREE.RingGeometry;
+  private readonly trailGeometry: THREE.SphereGeometry;
   private readonly gravity = -16.5;
 
   constructor(scene: THREE.Scene) {
@@ -33,7 +42,81 @@ export class ShatterParticleSystem {
       new THREE.CylinderGeometry(0.05, 0.16, 0.07, 5),
     ];
     this.ringGeometry = new THREE.RingGeometry(0.75, 1.0, 32);
+    this.trailGeometry = new THREE.SphereGeometry(1, 8, 8);
     scene.add(this.group);
+  }
+
+  public spawnTrailPuff(position: THREE.Vector3, isBoss: boolean): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: isBoss ? 0xfbbf24 : 0xe0f2fe,
+      transparent: true,
+      opacity: isBoss ? 0.55 : 0.45,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.trailGeometry, mat);
+    mesh.position.copy(position);
+    const initialRadius = isBoss ? 0.11 : 0.075;
+    mesh.scale.setScalar(initialRadius);
+    this.group.add(mesh);
+    this.trailPuffs.push({
+      mesh,
+      age: 0,
+      lifetime: 0.34,
+      initialRadius,
+    });
+  }
+
+  public spawnRimGraze(
+    point: THREE.Vector3,
+    rimNormal: THREE.Vector3,
+    isRazorClose: boolean
+  ): void {
+    const count = isRazorClose ? 18 : 11;
+    const sparkGeo = this.shardGeometries[0];
+    for (let i = 0; i < count; i++) {
+      const color = i % 2 === 0 ? 0x7dd3fc : 0xfef08a;
+      const mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.2,
+        metalness: 0.3,
+        emissive: color,
+        emissiveIntensity: 0.9,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.position.copy(point);
+      const s = 0.24 + Math.random() * 0.28;
+      const initialScale = new THREE.Vector3(s, s, s);
+      mesh.scale.copy(initialScale);
+
+      const speed = (isRazorClose ? 5.5 : 3.8) + Math.random() * 5.0;
+      const velocity = rimNormal
+        .clone()
+        .multiplyScalar(speed)
+        .add(
+          new THREE.Vector3(
+            (Math.random() - 0.5) * 3.2,
+            1.4 + Math.random() * 2.8,
+            -2.0 - Math.random() * 2.5
+          )
+        );
+      const angularVelocity = new THREE.Vector3(
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16
+      );
+
+      this.group.add(mesh);
+      this.shards.push({
+        mesh,
+        velocity,
+        angularVelocity,
+        age: 0,
+        lifetime: 0.36 + Math.random() * 0.24,
+        initialScale,
+      });
+    }
   }
 
   public spawnDiskShatter(
@@ -194,6 +277,22 @@ export class ShatterParticleSystem {
       const mat = ring.mesh.material as THREE.MeshBasicMaterial;
       mat.opacity = (1 - t) * 0.85;
     }
+
+    for (let i = this.trailPuffs.length - 1; i >= 0; i--) {
+      const puff = this.trailPuffs[i];
+      puff.age += dt;
+      if (puff.age >= puff.lifetime) {
+        this.group.remove(puff.mesh);
+        (puff.mesh.material as THREE.Material).dispose();
+        this.trailPuffs.splice(i, 1);
+        continue;
+      }
+
+      const t = puff.age / puff.lifetime;
+      const mat = puff.mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = (1 - t) * 0.45;
+      puff.mesh.scale.setScalar(puff.initialRadius * (1 - t * 0.65));
+    }
   }
 
   public clear(): void {
@@ -208,5 +307,11 @@ export class ShatterParticleSystem {
       (ring.mesh.material as THREE.Material).dispose();
     }
     this.rings.length = 0;
+
+    for (const puff of this.trailPuffs) {
+      this.group.remove(puff.mesh);
+      (puff.mesh.material as THREE.Material).dispose();
+    }
+    this.trailPuffs.length = 0;
   }
 }

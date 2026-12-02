@@ -31,6 +31,9 @@ export interface DiskTarget {
   moveAmplitude: number;
   moveSpeed: number;
   movePhase: number;
+  wobbleTimer: number;
+  wobbleDirX: number;
+  wobbleDirY: number;
   destroyed: boolean;
 }
 
@@ -138,6 +141,9 @@ export class TargetManager {
       moveAmplitude: spec.moveAmplitude ?? 0,
       moveSpeed: spec.moveSpeed ?? 0,
       movePhase: spec.movePhase ?? 0,
+      wobbleTimer: 0,
+      wobbleDirX: 0,
+      wobbleDirY: 0,
       destroyed: false,
     };
 
@@ -145,10 +151,41 @@ export class TargetManager {
     this.colliderToTarget.set(collider.handle, target);
   }
 
+  public triggerWobble(target: DiskTarget, offsetX: number, offsetY: number): void {
+    if (target.destroyed) return;
+    const len = Math.hypot(offsetX, offsetY) || 1;
+    target.wobbleTimer = 0.42;
+    target.wobbleDirX = offsetX / len;
+    target.wobbleDirY = offsetY / len;
+  }
+
+  public getDeepestTargetZ(): number {
+    let deepest = -15;
+    for (const t of this.targets) {
+      if (!t.destroyed && t.position.z < deepest) {
+        deepest = t.position.z;
+      }
+    }
+    return deepest;
+  }
+
   public update(dt: number): void {
     this.elapsedTime += dt;
     for (const target of this.targets) {
-      if (target.destroyed || target.moveAxis === 'none') continue;
+      if (target.destroyed) continue;
+
+      if (target.wobbleTimer > 0) {
+        target.wobbleTimer = Math.max(0, target.wobbleTimer - dt);
+        const norm = target.wobbleTimer / 0.42;
+        const swing = Math.sin((1 - norm) * Math.PI * 5) * norm * 0.28;
+        target.diskMesh.rotation.x = Math.PI / 2 + swing * target.wobbleDirY;
+        target.diskMesh.rotation.z = swing * target.wobbleDirX;
+      } else if (target.diskMesh.rotation.z !== 0 || target.diskMesh.rotation.x !== Math.PI / 2) {
+        target.diskMesh.rotation.x = Math.PI / 2;
+        target.diskMesh.rotation.z = 0;
+      }
+
+      if (target.moveAxis === 'none') continue;
 
       const offset =
         Math.sin(this.elapsedTime * target.moveSpeed + target.movePhase) * target.moveAmplitude;

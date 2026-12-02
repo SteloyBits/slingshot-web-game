@@ -22,14 +22,34 @@ export interface LevelDefinition {
   level: number;
   name: string;
   subtitle: string;
+  parShots: number;
+  parBullseyes: number;
   targets: LevelTargetSpec[];
 }
+
+export interface BossStageMeta {
+  level: number;
+  name: string;
+  subtitle: string;
+  parShots: number;
+  twoStarShots: number;
+}
+
+export const BOSS_STAGE_META: BossStageMeta = {
+  level: 4,
+  name: 'Celestial Cantilever Pagoda',
+  subtitle: 'Topple 65% of the 90-block pagoda (≤ 3 shots for ★★★)',
+  parShots: 3,
+  twoStarShots: 5,
+};
 
 export const LEVELS: readonly LevelDefinition[] = [
   {
     level: 1,
     name: 'Warm-Up Range',
     subtitle: 'Five stationary targets in an open staggered chevron',
+    parShots: 5,
+    parBullseyes: 1,
     targets: [
       {
         x: -5.2,
@@ -77,6 +97,8 @@ export const LEVELS: readonly LevelDefinition[] = [
     level: 2,
     name: 'Crosswind Corridor',
     subtitle: 'Gliding lanes, bobbing flanks, and elevated gold targets',
+    parShots: 8,
+    parBullseyes: 2,
     targets: [
       {
         x: -6.4,
@@ -156,6 +178,8 @@ export const LEVELS: readonly LevelDefinition[] = [
     level: 3,
     name: "Master's Gauntlet",
     subtitle: 'Opposing cross-sweeps, dual elevators, and long-range gold',
+    parShots: 10,
+    parBullseyes: 2,
     targets: [
       {
         x: -7.2,

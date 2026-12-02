@@ -1,0 +1,679 @@
+import './progression.css';
+import { BOSS_STAGE_META, LEVELS, TOTAL_LEVELS } from './levels';
+
+export interface StageRecord {
+  cleared: boolean;
+  stars: number; // 0..3
+  bestScore: number;
+  fewestShots: number | null;
+  bestAccuracy: number; // 0..100
+  bestBullseyes: number;
+  clearCount: number;
+}
+
+export interface PlayerProfile {
+  stages: Record<number, StageRecord>;
+  totalShots: number;
+  totalHits: number;
+  totalBullseyes: number;
+  longestStreak: number;
+}
+
+export interface StageRunResult {
+  stageNumber: number; // 1..TOTAL_LEVELS or BOSS_STAGE_META.level (4)
+  isBoss: boolean;
+  stageName: string;
+  score: number;
+  shotsTaken: number;
+  hits: number;
+  bullseyes: number;
+  deadCenters: number;
+  maxStreak: number;
+  parShots: number;
+  parBullseyes: number;
+  twoStarShots?: number;
+}
+
+export interface StageEvaluation {
+  stars: number;
+  accuracyPct: number;
+  isNewBestScore: boolean;
+  isNewFewestShots: boolean;
+  isNewStarRecord: boolean;
+  nudgeText: string;
+  rank: SkillRankInfo;
+}
+
+export interface SkillRankInfo {
+  title: string;
+  totalStars: number;
+  maxStars: number;
+  nextTitle: string | null;
+  starsToNext: number;
+}
+
+export interface StageFlowCallbacks {
+  onSelectStage: (stageNumber: number) => void;
+  onReplayStage: (stageNumber: number) => void;
+  onNextStage: (nextStageNumber: number) => void;
+  onModalStateChange?: (isOpen: boolean) => void;
+}
+
+const PROFILE_STORAGE_KEY = 'slingshot-3d:profile:v1';
+const TOTAL_STAGES = TOTAL_LEVELS + 1; // Levels 1-3 + Boss Stage 4
+const MAX_TOTAL_STARS = TOTAL_STAGES * 3;
+
+const RANK_TIERS: ReadonlyArray<{ minStars: number; title: string }> = [
+  { minStars: 0, title: 'Novice' },
+  { minStars: 3, title: 'Marksman' },
+  { minStars: 6, title: 'Sharpshooter' },
+  { minStars: 9, title: 'Deadeye' },
+  { minStars: 12, title: 'Grandmaster' },
+];
+
+function createEmptyStageRecord(): StageRecord {
+  return {
+    cleared: false,
+    stars: 0,
+    bestScore: 0,
+    fewestShots: null,
+    bestAccuracy: 0,
+    bestBullseyes: 0,
+    clearCount: 0,
+  };
+}
+
+function createDefaultProfile(): PlayerProfile {
+  const stages: Record<number, StageRecord> = {};
+  for (let i = 1; i <= TOTAL_STAGES; i++) {
+    stages[i] = createEmptyStageRecord();
+  }
+  return {
+    stages,
+    totalShots: 0,
+    totalHits: 0,
+    totalBullseyes: 0,
+    longestStreak: 0,
+  };
+}
+
+function sanitizeNumber(val: unknown, fallback: number, min = 0): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, val);
+}
+
+function loadProfile(): PlayerProfile {
+  const base = createDefaultProfile();
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return base;
+    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return base;
+    const rec = parsed as Record<string, unknown>;
+
+    base.totalShots = Math.floor(sanitizeNumber(rec.totalShots, 0));
+    base.totalHits = Math.floor(sanitizeNumber(rec.totalHits, 0));
+    base.totalBullseyes = Math.floor(sanitizeNumber(rec.totalBullseyes, 0));
+    base.longestStreak = Math.floor(sanitizeNumber(rec.longestStreak, 0));
+
+    if (typeof rec.stages === 'object' && rec.stages !== null) {
+      const stagesObj = rec.stages as Record<string, unknown>;
+      for (let i = 1; i <= TOTAL_STAGES; i++) {
+        const key = String(i);
+        if (!Object.hasOwn(stagesObj, key)) continue;
+        const entry = stagesObj[key];
+        if (typeof entry !== 'object' || entry === null) continue;
+        const sr = entry as Record<string, unknown>;
+        base.stages[i] = {
+          cleared: Boolean(sr.cleared),
+          stars: Math.min(3, Math.floor(sanitizeNumber(sr.stars, 0))),
+          bestScore: Math.floor(sanitizeNumber(sr.bestScore, 0)),
+          fewestShots:
+            typeof sr.fewestShots === 'number' && Number.isFinite(sr.fewestShots) && sr.fewestShots > 0
+              ? Math.floor(sr.fewestShots)
+              : null,
+          bestAccuracy: Math.min(100, Math.round(sanitizeNumber(sr.bestAccuracy, 0))),
+          bestBullseyes: Math.floor(sanitizeNumber(sr.bestBullseyes, 0)),
+          clearCount: Math.floor(sanitizeNumber(sr.clearCount, 0)),
+        };
+      }
+    }
+  } catch {
+    return base;
+  }
+  return base;
+}
+
+function saveProfile(profile: PlayerProfile): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function computeSkillRank(profile: PlayerProfile): SkillRankInfo {
+  let totalStars = 0;
+  for (let i = 1; i <= TOTAL_STAGES; i++) {
+    totalStars += profile.stages[i]?.stars ?? 0;
+  }
+
+  let currentIdx = 0;
+  for (let i = 0; i < RANK_TIERS.length; i++) {
+    if (totalStars >= RANK_TIERS[i].minStars) {
+      currentIdx = i;
+    }
+  }
+
+  const nextTier = currentIdx + 1 < RANK_TIERS.length ? RANK_TIERS[currentIdx + 1] : null;
+  return {
+    title: RANK_TIERS[currentIdx].title,
+    totalStars,
+    maxStars: MAX_TOTAL_STARS,
+    nextTitle: nextTier ? nextTier.title : null,
+    starsToNext: nextTier ? Math.max(0, nextTier.minStars - totalStars) : 0,
+  };
+}
+
+function evaluateRun(run: StageRunResult): { stars: number; accuracyPct: number; nudgeText: string } {
+  const accuracyPct =
+    run.shotsTaken > 0 ? Math.min(100, Math.round((run.hits / run.shotsTaken) * 100)) : 100;
+
+  if (run.isBoss) {
+    const twoStarLimit = run.twoStarShots ?? BOSS_STAGE_META.twoStarShots;
+    let stars = 1;
+    if (run.shotsTaken <= run.parShots) {
+      stars = 3;
+    } else if (run.shotsTaken <= twoStarLimit) {
+      stars = 2;
+    }
+
+    let nudgeText: string;
+    if (stars === 3) {
+      nudgeText = 'Perfected! ★★★ Architect Destroyer!';
+    } else if (stars === 2) {
+      const diff = run.shotsTaken - run.parShots;
+      nudgeText = `${diff} shot${diff === 1 ? '' : 's'} away from ★★★ (Par ${run.parShots})!`;
+    } else {
+      const diff = run.shotsTaken - twoStarLimit;
+      nudgeText = `Aim for lower stone legs — ${diff} fewer shot${diff === 1 ? '' : 's'} for ★★!`;
+    }
+    return { stars, accuracyPct, nudgeText };
+  }
+
+  // Regular target levels (infinite shots, graded on Par + Accuracy + Bullseyes)
+  const metParShots = run.shotsTaken <= run.parShots;
+  const metBullseyes = run.bullseyes >= run.parBullseyes;
+  let stars = 1;
+  if (metParShots && metBullseyes) {
+    stars = 3;
+  } else if (run.shotsTaken <= run.parShots + 2 || accuracyPct >= 70) {
+    stars = 2;
+  }
+
+  let nudgeText: string;
+  if (stars === 3) {
+    nudgeText = 'Perfected! ★★★ Deadeye Mastery!';
+  } else if (metParShots && !metBullseyes) {
+    const need = run.parBullseyes - run.bullseyes;
+    nudgeText = `Right on Par! Just ${need} more Bullseye${need === 1 ? '' : 's'} for ★★★!`;
+  } else if (!metParShots && metBullseyes) {
+    const over = run.shotsTaken - run.parShots;
+    nudgeText = `${over} shot${over === 1 ? '' : 's'} away from ★★★ (Par ${run.parShots})!`;
+  } else if (stars === 2) {
+    const over = Math.max(1, run.shotsTaken - run.parShots);
+    nudgeText = `${over} fewer shot${over === 1 ? '' : 's'} & ${run.parBullseyes} Bullseyes for ★★★!`;
+  } else {
+    nudgeText = `Clear in ≤ ${run.parShots + 2} shots or 70% accuracy for ★★!`;
+  }
+
+  return { stars, accuracyPct, nudgeText };
+}
+
+function createStarSpan(filled: boolean, animated = false, delayMs = 0): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.className = `prog-star ${filled ? 'is-filled' : 'is-empty'}${animated ? ' is-animated' : ''}`;
+  span.textContent = '★';
+  if (animated) {
+    span.style.animationDelay = `${delayMs}ms`;
+  }
+  return span;
+}
+
+function stopCanvasPropagation(el: HTMLElement): void {
+  const stop = (e: Event): void => {
+    e.stopPropagation();
+  };
+  el.addEventListener('pointerdown', stop);
+  el.addEventListener('mousedown', stop);
+  el.addEventListener('touchstart', stop, { passive: true });
+}
+
+export class ProgressionManager {
+  private profile: PlayerProfile;
+  private readonly callbacks: StageFlowCallbacks;
+
+  private readonly backdropEl: HTMLDivElement;
+  private readonly modalEl: HTMLDivElement;
+  private activeView: 'none' | 'summary' | 'stages' = 'none';
+  private activeStageNumber = 1;
+  private currentSummaryStage = 1;
+  private currentNextStage = 2;
+
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
+
+  constructor(callbacks: StageFlowCallbacks) {
+    this.profile = loadProfile();
+    this.callbacks = callbacks;
+
+    this.backdropEl = document.createElement('div');
+    this.backdropEl.className = 'prog-backdrop';
+    this.backdropEl.setAttribute('aria-hidden', 'true');
+    stopCanvasPropagation(this.backdropEl);
+
+    this.modalEl = document.createElement('div');
+    this.modalEl.className = 'prog-modal';
+    this.modalEl.setAttribute('role', 'dialog');
+    this.modalEl.setAttribute('aria-modal', 'true');
+    this.backdropEl.appendChild(this.modalEl);
+
+    this.backdropEl.addEventListener('click', (e) => {
+      if (e.target === this.backdropEl && this.activeView === 'stages') {
+        this.close();
+      }
+    });
+
+    this.onKeyDown = (e: KeyboardEvent): void => {
+      if (this.activeView === 'none') return;
+      if (e.key === 'Escape' && this.activeView === 'stages') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.close();
+      } else if (this.activeView === 'summary') {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const next = this.currentNextStage;
+          this.close();
+          this.callbacks.onNextStage(next);
+        } else if (e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const replay = this.currentSummaryStage;
+          this.close();
+          this.callbacks.onReplayStage(replay);
+        }
+      }
+    };
+    window.addEventListener('keydown', this.onKeyDown);
+
+    document.body.appendChild(this.backdropEl);
+  }
+
+  public isOpen(): boolean {
+    return this.activeView !== 'none';
+  }
+
+  public getProfile(): PlayerProfile {
+    return this.profile;
+  }
+
+  public getRank(): SkillRankInfo {
+    return computeSkillRank(this.profile);
+  }
+
+  public getStageRecord(stageNumber: number): StageRecord {
+    return this.profile.stages[stageNumber] ?? createEmptyStageRecord();
+  }
+
+  public recordStageClear(run: StageRunResult): StageEvaluation {
+    const { stars, accuracyPct, nudgeText } = evaluateRun(run);
+    const prev = this.profile.stages[run.stageNumber] ?? createEmptyStageRecord();
+
+    const isNewBestScore = run.score > prev.bestScore;
+    const isNewFewestShots = prev.fewestShots === null || run.shotsTaken < prev.fewestShots;
+    const isNewStarRecord = stars > prev.stars;
+
+    this.profile.stages[run.stageNumber] = {
+      cleared: true,
+      stars: Math.max(prev.stars, stars),
+      bestScore: Math.max(prev.bestScore, run.score),
+      fewestShots:
+        prev.fewestShots === null ? run.shotsTaken : Math.min(prev.fewestShots, run.shotsTaken),
+      bestAccuracy: Math.max(prev.bestAccuracy, accuracyPct),
+      bestBullseyes: Math.max(prev.bestBullseyes, run.bullseyes),
+      clearCount: prev.clearCount + 1,
+    };
+
+    this.profile.totalShots += run.shotsTaken;
+    this.profile.totalHits += run.hits;
+    this.profile.totalBullseyes += run.bullseyes;
+    this.profile.longestStreak = Math.max(this.profile.longestStreak, run.maxStreak);
+
+    saveProfile(this.profile);
+
+    return {
+      stars,
+      accuracyPct,
+      isNewBestScore,
+      isNewFewestShots,
+      isNewStarRecord,
+      nudgeText,
+      rank: this.getRank(),
+    };
+  }
+
+  public showStageSummary(run: StageRunResult, evaluation: StageEvaluation): void {
+    this.activeView = 'summary';
+    this.currentSummaryStage = run.stageNumber;
+    this.currentNextStage = run.stageNumber < TOTAL_STAGES ? run.stageNumber + 1 : 1;
+
+    this.modalEl.textContent = '';
+
+    const header = document.createElement('div');
+    header.className = 'prog-header';
+
+    const badge = document.createElement('div');
+    badge.className = 'prog-eyebrow';
+    badge.textContent = run.isBoss ? 'BOSS TOPPLED' : `STAGE ${run.stageNumber} CLEARED`;
+
+    const title = document.createElement('h2');
+    title.className = 'prog-title';
+    title.textContent = run.stageName;
+
+    header.append(badge, title);
+
+    // Animated 3-Star row
+    const starsRow = document.createElement('div');
+    starsRow.className = 'prog-stars-row';
+    starsRow.setAttribute('aria-label', `${evaluation.stars} out of 3 stars`);
+    for (let i = 1; i <= 3; i++) {
+      starsRow.appendChild(createStarSpan(i <= evaluation.stars, true, (i - 1) * 140));
+    }
+
+    // Zeigarnik micro-nudge pill
+    const nudge = document.createElement('div');
+    nudge.className = `prog-nudge ${evaluation.stars === 3 ? 'is-perfect' : ''}`;
+    nudge.textContent = evaluation.nudgeText;
+
+    // Stat tiles
+    const statsGrid = document.createElement('div');
+    statsGrid.className = 'prog-stats-grid';
+
+    statsGrid.append(
+      this.createStatTile(
+        'STAGE SCORE',
+        String(run.score),
+        evaluation.isNewBestScore ? 'NEW BEST!' : undefined
+      ),
+      this.createStatTile(
+        'SHOTS / PAR',
+        `${run.shotsTaken} / ${run.parShots}`,
+        evaluation.isNewFewestShots ? 'BEST PACE!' : undefined
+      ),
+      this.createStatTile(
+        run.isBoss ? 'MAX STREAK' : 'ACCURACY',
+        run.isBoss ? `${run.maxStreak}×` : `${evaluation.accuracyPct}%`
+      ),
+      this.createStatTile(
+        run.isBoss ? 'RANK' : 'BULLSEYES',
+        run.isBoss ? evaluation.rank.title : `${run.bullseyes}`
+      )
+    );
+
+    // Rank progress bar
+    const rankBox = this.createRankBar(evaluation.rank);
+
+    // Action buttons
+    const actions = document.createElement('div');
+    actions.className = 'prog-actions';
+
+    const replayBtn = document.createElement('button');
+    replayBtn.type = 'button';
+    replayBtn.className = 'prog-btn prog-btn--secondary';
+    replayBtn.textContent = evaluation.stars < 3 ? 'Replay for ★★★ (R)' : 'Replay Stage (R)';
+    replayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const stage = this.currentSummaryStage;
+      this.close();
+      this.callbacks.onReplayStage(stage);
+    });
+
+    const stagesBtn = document.createElement('button');
+    stagesBtn.type = 'button';
+    stagesBtn.className = 'prog-btn prog-btn--ghost';
+    stagesBtn.textContent = 'Stages';
+    stagesBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openStageSelect(this.currentSummaryStage);
+    });
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'prog-btn prog-btn--primary';
+    nextBtn.textContent =
+      run.stageNumber < TOTAL_STAGES
+        ? run.stageNumber === TOTAL_LEVELS
+          ? 'Challenge Boss →'
+          : `Next Stage →`
+        : 'Play Again (Stage 1) →';
+    nextBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = this.currentNextStage;
+      this.close();
+      this.callbacks.onNextStage(next);
+    });
+
+    actions.append(stagesBtn, replayBtn, nextBtn);
+
+    this.modalEl.append(header, starsRow, nudge, statsGrid, rankBox, actions);
+    this.openBackdrop();
+  }
+
+  public openStageSelect(currentStageNumber: number): void {
+    this.activeStageNumber = currentStageNumber;
+    this.activeView = 'stages';
+    this.modalEl.textContent = '';
+
+    const topBar = document.createElement('div');
+    topBar.className = 'prog-top-bar';
+
+    const titleWrap = document.createElement('div');
+    const eyebrow = document.createElement('div');
+    eyebrow.className = 'prog-eyebrow';
+    eyebrow.textContent = 'SELECT STAGE';
+    const title = document.createElement('h2');
+    title.className = 'prog-title';
+    title.textContent = 'Range Mastery';
+    titleWrap.append(eyebrow, title);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'prog-close-btn';
+    closeBtn.setAttribute('aria-label', 'Close stage select');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+
+    topBar.append(titleWrap, closeBtn);
+
+    const rank = this.getRank();
+    const rankBox = this.createRankBar(rank);
+
+    const list = document.createElement('div');
+    list.className = 'prog-stage-list';
+
+    for (const def of LEVELS) {
+      const rec = this.getStageRecord(def.level);
+      list.appendChild(
+        this.createStageCard({
+          stageNumber: def.level,
+          label: `Stage ${def.level}`,
+          name: def.name,
+          subtitle: `Par ${def.parShots} shots · ${def.parBullseyes} bullseye${def.parBullseyes === 1 ? '' : 's'} for ★★★`,
+          record: rec,
+          isBoss: false,
+          isCurrent: def.level === this.activeStageNumber,
+        })
+      );
+    }
+
+    const bossRec = this.getStageRecord(BOSS_STAGE_META.level);
+    list.appendChild(
+      this.createStageCard({
+        stageNumber: BOSS_STAGE_META.level,
+        label: 'Boss Stage',
+        name: BOSS_STAGE_META.name,
+        subtitle: `90-block pagoda · Topple in ≤ ${BOSS_STAGE_META.parShots} shots for ★★★`,
+        record: bossRec,
+        isBoss: true,
+        isCurrent: BOSS_STAGE_META.level === this.activeStageNumber,
+      })
+    );
+
+    const lifetime = document.createElement('div');
+    lifetime.className = 'prog-lifetime';
+    const overallAcc =
+      this.profile.totalShots > 0
+        ? Math.min(100, Math.round((this.profile.totalHits / this.profile.totalShots) * 100))
+        : 0;
+    lifetime.textContent = `Career: ${this.profile.totalBullseyes} Bullseyes · Best Streak ${this.profile.longestStreak}× · ${overallAcc}% Hit Rate`;
+
+    this.modalEl.append(topBar, rankBox, list, lifetime);
+    this.openBackdrop();
+  }
+
+  private createStageCard(opts: {
+    stageNumber: number;
+    label: string;
+    name: string;
+    subtitle: string;
+    record: StageRecord;
+    isBoss: boolean;
+    isCurrent: boolean;
+  }): HTMLButtonElement {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `prog-stage-card${opts.isBoss ? ' is-boss' : ''}${opts.isCurrent ? ' is-current' : ''}`;
+
+    const left = document.createElement('div');
+    left.className = 'prog-stage-info';
+
+    const labelRow = document.createElement('div');
+    labelRow.className = 'prog-stage-label';
+    labelRow.textContent = opts.isCurrent ? `${opts.label} · Playing` : opts.label;
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'prog-stage-name';
+    nameEl.textContent = opts.name;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'prog-stage-sub';
+    subEl.textContent = opts.subtitle;
+
+    left.append(labelRow, nameEl, subEl);
+
+    const right = document.createElement('div');
+    right.className = 'prog-stage-meta';
+
+    const stars = document.createElement('div');
+    stars.className = 'prog-stage-stars';
+    for (let i = 1; i <= 3; i++) {
+      stars.appendChild(createStarSpan(i <= opts.record.stars));
+    }
+
+    const bestEl = document.createElement('div');
+    bestEl.className = 'prog-stage-best';
+    bestEl.textContent = opts.record.cleared
+      ? `Best ${opts.record.bestScore} · ${opts.record.fewestShots ?? '-'} shots`
+      : 'Not cleared yet';
+
+    right.append(stars, bestEl);
+    card.append(left, right);
+
+    card.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+      this.callbacks.onSelectStage(opts.stageNumber);
+    });
+
+    return card;
+  }
+
+  private createStatTile(label: string, value: string, tag?: string): HTMLDivElement {
+    const tile = document.createElement('div');
+    tile.className = 'prog-stat-tile';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'prog-stat-label';
+    lbl.textContent = label;
+
+    const val = document.createElement('span');
+    val.className = 'prog-stat-value';
+    val.textContent = value;
+
+    tile.append(lbl, val);
+
+    if (tag) {
+      const badge = document.createElement('span');
+      badge.className = 'prog-stat-tag';
+      badge.textContent = tag;
+      tile.appendChild(badge);
+    }
+
+    return tile;
+  }
+
+  private createRankBar(rank: SkillRankInfo): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'prog-rank-box';
+
+    const row = document.createElement('div');
+    row.className = 'prog-rank-row';
+
+    const left = document.createElement('span');
+    left.className = 'prog-rank-title';
+    left.textContent = `Rank: ${rank.title}`;
+
+    const right = document.createElement('span');
+    right.className = 'prog-rank-next';
+    right.textContent = rank.nextTitle
+      ? `${rank.totalStars} / ${rank.maxStars} ★ · ${rank.starsToNext}★ to ${rank.nextTitle}`
+      : `${rank.totalStars} / ${rank.maxStars} ★ · Max Rank!`;
+
+    row.append(left, right);
+
+    const track = document.createElement('div');
+    track.className = 'prog-rank-track';
+    const fill = document.createElement('div');
+    fill.className = 'prog-rank-fill';
+    fill.style.width = `${Math.round((rank.totalStars / Math.max(1, rank.maxStars)) * 100)}%`;
+    track.appendChild(fill);
+
+    wrap.append(row, track);
+    return wrap;
+  }
+
+  private openBackdrop(): void {
+    this.backdropEl.classList.add('is-open');
+    this.backdropEl.setAttribute('aria-hidden', 'false');
+    this.callbacks.onModalStateChange?.(true);
+  }
+
+  public close(): void {
+    if (this.activeView === 'none') return;
+    this.activeView = 'none';
+    this.backdropEl.classList.remove('is-open');
+    this.backdropEl.setAttribute('aria-hidden', 'true');
+    this.callbacks.onModalStateChange?.(false);
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    this.backdropEl.remove();
+  }
+}

@@ -1,11 +1,12 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { SoundEffects } from './audio';
+import { HitPrecisionTier, SoundEffects } from './audio';
 import { ArenaBackdropHandle, buildArenaBackdrop } from './background';
 import { BossTower } from './boss';
 import { BOSS_PHYSICS_CONFIG } from './bossTowerTypes';
-import { TOTAL_LEVELS } from './levels';
+import { BOSS_STAGE_META, TOTAL_LEVELS } from './levels';
 import { ShatterParticleSystem } from './particles';
+import { ProgressionManager, StageRunResult } from './progression';
 import { GameSettings, SettingsUI } from './settings';
 import { SlingshotRig } from './slingshot';
 import { DiskTarget, TargetManager } from './targets';
@@ -18,6 +19,11 @@ interface Projectile {
   prevPos: THREE.Vector3;
   age: number;
   hasHitTarget: boolean;
+  missResolved: boolean;
+  grazedTargetIds: Set<number>;
+  trailAccum: number;
+  ghostSamples: THREE.Vector3[];
+  ghostSamplingActive: boolean;
 }
 
 const GRAVITY_Y = -9.81;
@@ -29,8 +35,8 @@ const MIN_LAUNCH_SPEED = 18;
 const MAX_LAUNCH_SPEED = 56;
 const RELOAD_DELAY = 0.22;
 
-/** Boss Level comes after the regular levels. */
-const BOSS_LEVEL = TOTAL_LEVELS + 1;
+/** Boss Stage follows the regular disk levels. */
+const BOSS_LEVEL = BOSS_STAGE_META.level;
 /** Fraction of tower blocks that must be knocked down (eval_tower.mjs criteria) to defeat the boss. */
 const BOSS_WIN_FRACTION = 0.65;
 const BOSS_POINTS_PER_BLOCK = 20;
@@ -80,9 +86,19 @@ export class SlingshotGame {
   private readonly particles: ShatterParticleSystem;
   private readonly audio = new SoundEffects();
   private readonly settingsUI: SettingsUI;
+  private readonly progression: ProgressionManager;
 
   private showTrajectoryGuide = true;
   private activeCameraPose: CameraPose = LEVEL_CAMERA;
+  private baseCameraPos = new THREE.Vector3();
+  private baseCameraLookAt = new THREE.Vector3();
+  private baseCameraFov = 52;
+
+  // Juice: micro-hitstop, FOV punch, and Boss collapse camera shake
+  private hitstopTimer = 0;
+  private fovPunch = 0;
+  private cameraShake = 0;
+  private activeCallouts = 0;
 
   private readonly projectiles: Projectile[] = [];
   private readonly projectileByCollider = new Map<number, Projectile>();
@@ -94,11 +110,12 @@ export class SlingshotGame {
   });
   private nextProjectileId = 1;
   private lastScoredShotId = 0;
+  private latestShotId = 0;
+  private lastShotGhostPoints: THREE.Vector3[] = [];
 
   // Boss Level state
   private boss: BossTower | null = null;
   private bossDefeated = false;
-  private bossShots = 0;
   private readonly bossProjectileGeo = new THREE.SphereGeometry(
     BOSS_PHYSICS_CONFIG.projectileRadius,
     20,
@@ -129,11 +146,21 @@ export class SlingshotGame {
   private readonly levelAimPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 24);
   private readonly bossAimPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 22);
 
-  // Score / level state
-  private score = 0;
+  // Per-stage & session metrics (infinite shots, tracked against Par for 1-3 stars)
+  private totalScore = 0;
+  private stageScore = 0;
   private level = 1;
+  private stageName = '';
+  private stageParShots = 5;
+  private stageParBullseyes = 1;
+  private stageShots = 0;
+  private stageHits = 0;
+  private stageBullseyes = 0;
+  private stageDeadCenters = 0;
   private streak = 0;
-  private levelAdvanceTimer: number | null = null;
+  private stageMaxStreak = 0;
+  private stageCleared = false;
+  private summaryDelayTimer: number | null = null;
   private bannerTimeout: number | null = null;
 
   // Loop timing & lifecycle
@@ -149,7 +176,7 @@ export class SlingshotGame {
     if (this.isAiming) this.cancelAim();
   };
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.isAiming && !this.settingsUI.isOpen()) {
+    if (e.key === 'Escape' && this.isAiming && !this.isAnyModalOpen()) {
       this.cancelAim();
     }
   };
@@ -162,13 +189,15 @@ export class SlingshotGame {
   private readonly levelEl: HTMLElement;
   private readonly targetsEl: HTMLElement;
   private readonly targetsLabelEl: HTMLElement;
+  private readonly shotsEl: HTMLElement;
   private readonly streakEl: HTMLElement;
+  private readonly streakPillEl: HTMLElement | null;
   private readonly chargePanelEl: HTMLElement;
   private readonly chargeFillEl: HTMLElement;
   private readonly powerPctEl: HTMLElement;
   private readonly bannerEl: HTMLElement;
   private readonly resetBtn: HTMLButtonElement;
-  private readonly bossBtn: HTMLButtonElement | null;
+  private readonly stagesBtn: HTMLButtonElement | null;
   private readonly cancelShotBtn: HTMLButtonElement | null;
 
   constructor(private readonly container: HTMLElement) {
@@ -176,13 +205,15 @@ export class SlingshotGame {
     this.levelEl = document.getElementById('level-value')!;
     this.targetsEl = document.getElementById('targets-value')!;
     this.targetsLabelEl = document.getElementById('targets-label')!;
+    this.shotsEl = document.getElementById('shots-value')!;
     this.streakEl = document.getElementById('streak-value')!;
+    this.streakPillEl = document.getElementById('streak-pill');
     this.chargePanelEl = document.getElementById('charge-panel')!;
     this.chargeFillEl = document.getElementById('charge-fill')!;
     this.powerPctEl = document.getElementById('power-pct')!;
     this.bannerEl = document.getElementById('banner')!;
     this.resetBtn = document.getElementById('reset-btn') as HTMLButtonElement;
-    this.bossBtn = document.getElementById('boss-btn') as HTMLButtonElement | null;
+    this.stagesBtn = document.getElementById('stages-btn') as HTMLButtonElement | null;
     this.cancelShotBtn = document.getElementById('cancel-shot-btn') as HTMLButtonElement | null;
 
     // Renderer
@@ -219,12 +250,34 @@ export class SlingshotGame {
     });
     this.applySettings(this.settingsUI.getSettings());
 
+    // Persistent progression, Stage Select & End-of-Stage Summary UI
+    this.progression = new ProgressionManager({
+      onSelectStage: (stageNum) => {
+        this.loadStage(stageNum, stageNum === 1);
+      },
+      onReplayStage: (stageNum) => {
+        this.loadStage(stageNum, false);
+      },
+      onNextStage: (nextStageNum) => {
+        this.loadStage(nextStageNum, nextStageNum === 1);
+      },
+      onModalStateChange: (open) => {
+        if (open && this.isAiming) {
+          this.cancelAim();
+        }
+      },
+    });
+
     this.bindEvents();
 
     // Respect `?boss` (unless explicitly `?boss=false`) on initial load
     const bossParam = new URLSearchParams(window.location.search).get('boss');
     const startInBoss = bossParam !== null && bossParam.toLowerCase() !== 'false' && bossParam !== '0';
-    this.startNewGame(startInBoss);
+    this.loadStage(startInBoss ? BOSS_LEVEL : 1, true);
+  }
+
+  private isAnyModalOpen(): boolean {
+    return this.settingsUI.isOpen() || this.progression.isOpen();
   }
 
   private getViewportDimensions(): { width: number; height: number } {
@@ -275,15 +328,47 @@ export class SlingshotGame {
       extraZ = pose.portraitPullbackZ * narrowFactor;
       extraLookY = pose.portraitLookYOffset * narrowFactor;
     } else if (dims.height <= 480 && aspect > 1.55) {
-      // Short landscape phone: slight vertical breathing room for high arcs
       effectiveFov = Math.min(pose.fov + 4, 78);
     }
 
+    this.baseCameraFov = effectiveFov;
+    this.baseCameraPos.set(pose.position.x, pose.position.y + extraLookY * 0.35, pose.position.z + extraZ);
+    this.baseCameraLookAt.set(pose.lookAt.x, pose.lookAt.y + extraLookY, pose.lookAt.z);
+
     this.camera.aspect = aspect;
-    this.camera.fov = effectiveFov;
-    this.camera.position.set(pose.position.x, pose.position.y + extraLookY * 0.35, pose.position.z + extraZ);
-    this.camera.lookAt(pose.lookAt.x, pose.lookAt.y + extraLookY, pose.lookAt.z);
+    this.camera.fov = this.baseCameraFov;
+    this.camera.position.copy(this.baseCameraPos);
+    this.camera.lookAt(this.baseCameraLookAt);
     this.camera.updateProjectionMatrix();
+  }
+
+  private updateCameraEffects(dt: number): void {
+    let dirty = false;
+
+    if (this.fovPunch > 0.005) {
+      this.fovPunch = Math.max(0, this.fovPunch - dt * 7.0);
+      this.camera.fov = this.baseCameraFov + this.fovPunch;
+      this.camera.updateProjectionMatrix();
+      dirty = true;
+    } else if (this.camera.fov !== this.baseCameraFov) {
+      this.camera.fov = this.baseCameraFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.cameraShake > 0.002) {
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 0.75);
+      const amp = this.cameraShake;
+      this.camera.position.set(
+        this.baseCameraPos.x + (Math.random() - 0.5) * 2 * amp,
+        this.baseCameraPos.y + (Math.random() - 0.5) * 2 * amp,
+        this.baseCameraPos.z
+      );
+      this.camera.lookAt(this.baseCameraLookAt);
+      dirty = true;
+    } else if (!dirty && !this.camera.position.equals(this.baseCameraPos)) {
+      this.camera.position.copy(this.baseCameraPos);
+      this.camera.lookAt(this.baseCameraLookAt);
+    }
   }
 
   private applySettings(settings: GameSettings): void {
@@ -312,7 +397,7 @@ export class SlingshotGame {
     });
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (this.settingsUI.isOpen()) return;
+      if (this.isAnyModalOpen()) return;
       this.audio.unlock();
       if (e.button === 2) {
         if (this.isAiming) this.cancelAim();
@@ -334,6 +419,7 @@ export class SlingshotGame {
       this.updateAimFromPointer(e.clientX, e.clientY, this.activePointerType);
       this.chargePanelEl.classList.add('active');
       this.setCancelShotVisible(true);
+      this.slingshot.setGhostArcVisible(true);
     });
 
     canvas.addEventListener('pointermove', (e) => {
@@ -346,7 +432,7 @@ export class SlingshotGame {
       if (canvas.hasPointerCapture(e.pointerId)) {
         canvas.releasePointerCapture(e.pointerId);
       }
-      if (this.settingsUI.isOpen()) {
+      if (this.isAnyModalOpen()) {
         this.cancelAim();
         return;
       }
@@ -393,18 +479,18 @@ export class SlingshotGame {
       });
     }
 
-    this.resetBtn.addEventListener('click', () => {
-      this.startNewGame(false);
+    this.resetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.loadStage(this.level, false);
     });
 
-    if (this.bossBtn) {
-      this.bossBtn.addEventListener('click', () => {
-        if (this.levelAdvanceTimer !== null) {
-          window.clearTimeout(this.levelAdvanceTimer);
-          this.levelAdvanceTimer = null;
-        }
+    if (this.stagesBtn) {
+      this.stagesBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
         this.audio.unlock();
-        this.enterBossLevel();
+        if (this.settingsUI.isOpen()) this.settingsUI.close();
+        this.progression.openStageSelect(this.level);
       });
     }
   }
@@ -496,6 +582,7 @@ export class SlingshotGame {
     this.chargePanelEl.classList.remove('active');
     this.setCancelShotVisible(false);
     this.slingshot.updateTrajectory(false, pouchPos, launchVelocity, GRAVITY_Y, 0, []);
+    this.slingshot.setGhostArcVisible(false);
     this.slingshot.setAmmoLoaded(false);
     this.reloadTimer = RELOAD_DELAY;
 
@@ -504,12 +591,14 @@ export class SlingshotGame {
     this.pouchSpringVel.set(0, 0, -18 - firedCharge * 16);
     this.isRebounding = true;
 
+    this.stageShots += 1;
     this.spawnProjectile(pouchPos, launchVelocity);
     this.audio.playLaunch(firedCharge);
 
     this.holdDuration = 0;
     this.chargeFraction = 0;
     this.updateChargeHud();
+    this.updateStatsHud();
   }
 
   private cancelAim(): void {
@@ -524,6 +613,8 @@ export class SlingshotGame {
     this.chargeFraction = 0;
     this.chargePanelEl.classList.remove('active');
     this.setCancelShotVisible(false);
+    this.audio.stopDrawAudio();
+    this.slingshot.setGhostArcVisible(false);
     this.slingshot.updateTrajectory(
       false,
       this.slingshot.restPouchPos,
@@ -539,11 +630,9 @@ export class SlingshotGame {
   }
 
   private spawnProjectile(origin: THREE.Vector3, velocity: THREE.Vector3): void {
-    // Boss Level fires the heavier iron shot used by eval_tower.mjs so the tower can actually be toppled
     const inBoss = this.boss !== null;
     const radius = inBoss ? BOSS_PHYSICS_CONFIG.projectileRadius : PROJECTILE_RADIUS;
     const density = inBoss ? BOSS_PHYSICS_CONFIG.projectileDensity : 3.2;
-    if (inBoss) this.bossShots++;
 
     const mesh = new THREE.Mesh(
       inBoss ? this.bossProjectileGeo : this.projectileGeo,
@@ -568,14 +657,23 @@ export class SlingshotGame {
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
     const collider = this.world.createCollider(colliderDesc, body);
 
+    const id = this.nextProjectileId++;
+    this.latestShotId = id;
+    this.lastShotGhostPoints = [origin.clone()];
+
     const proj: Projectile = {
-      id: this.nextProjectileId++,
+      id,
       mesh,
       body,
       collider,
       prevPos: origin.clone(),
       age: 0,
       hasHitTarget: false,
+      missResolved: false,
+      grazedTargetIds: new Set<number>(),
+      trailAccum: 0,
+      ghostSamples: this.lastShotGhostPoints,
+      ghostSamplingActive: true,
     };
 
     this.projectiles.push(proj);
@@ -596,18 +694,71 @@ export class SlingshotGame {
     }
   }
 
+  private getStreakMultiplier(streakCount: number): number {
+    if (streakCount >= 8) return 2.0;
+    if (streakCount >= 5) return 1.5;
+    if (streakCount >= 3) return 1.25;
+    return 1.0;
+  }
+
+  private spawnFloatingCallout(
+    worldPos: THREE.Vector3,
+    text: string,
+    variant: 'deadcenter' | 'bullseye' | 'solid' | 'graze'
+  ): void {
+    if (this.activeCallouts >= 8) return;
+
+    const projected = worldPos.clone().project(this.camera);
+    if (projected.z > 1) return;
+
+    const { width, height } = this.getViewportDimensions();
+    const sx = (projected.x * 0.5 + 0.5) * width;
+    const sy = (-projected.y * 0.5 + 0.5) * height;
+
+    const el = document.createElement('div');
+    el.className = `floating-callout floating-callout--${variant}`;
+    el.textContent = text;
+    el.style.left = `${THREE.MathUtils.clamp(sx, 64, width - 64)}px`;
+    el.style.top = `${THREE.MathUtils.clamp(sy, 72, height - 72)}px`;
+    document.body.appendChild(el);
+    this.activeCallouts++;
+
+    window.setTimeout(() => {
+      el.remove();
+      this.activeCallouts = Math.max(0, this.activeCallouts - 1);
+    }, 800);
+  }
+
   private handleTargetHit(target: DiskTarget, projectile: Projectile, impactPoint: THREE.Vector3): void {
     if (target.destroyed) return;
 
     const vel = projectile.body.linvel();
     const impactVelocity = new THREE.Vector3(vel.x, vel.y, vel.z);
 
-    // Check proximity to disk center for bullseye bonus
+    // 4-tier precision ring scoring matching textures.ts visual bullseye rings
     const radialDist = Math.hypot(
       impactPoint.x - target.position.x,
       impactPoint.y - target.position.y
     );
-    const isBullseye = radialDist <= target.radius * 0.28;
+    const ratio = radialDist / Math.max(0.01, target.radius);
+
+    let tier: HitPrecisionTier;
+    let ringBonus: number;
+    if (ratio <= 0.2) {
+      tier = 'deadcenter';
+      ringBonus = 150;
+    } else if (ratio <= 0.38) {
+      tier = 'bullseye';
+      ringBonus = 100;
+    } else if (ratio <= 0.65) {
+      tier = 'solid';
+      ringBonus = 25;
+    } else {
+      tier = 'rim';
+      ringBonus = 0;
+    }
+
+    const isBullseye = tier === 'deadcenter' || tier === 'bullseye';
 
     this.particles.spawnDiskShatter(
       target.position.clone(),
@@ -618,44 +769,95 @@ export class SlingshotGame {
       isBullseye
     );
     this.targets.destroyTarget(target);
-    this.audio.playShatter(isBullseye);
 
+    if (!projectile.hasHitTarget) {
+      this.stageHits += 1;
+    }
     projectile.hasHitTarget = true;
+    projectile.missResolved = true;
+    if (projectile.ghostSamplingActive) {
+      projectile.ghostSamples.push(impactPoint.clone());
+      projectile.ghostSamplingActive = false;
+      if (projectile.id === this.latestShotId) {
+        this.slingshot.setGhostArc(projectile.ghostSamples);
+      }
+    }
+
     this.lastScoredShotId = Math.max(this.lastScoredShotId, projectile.id);
     this.streak += 1;
-    const streakBonus = Math.min(5, this.streak - 1) * 25;
-    const earned = target.points + (isBullseye ? 100 : 0) + streakBonus;
-    this.score += earned;
+    this.stageMaxStreak = Math.max(this.stageMaxStreak, this.streak);
+    if (isBullseye) this.stageBullseyes += 1;
+    if (tier === 'deadcenter') this.stageDeadCenters += 1;
 
-    if (isBullseye) {
-      this.showBanner(`Bullseye! +${earned}`, 950);
+    const mult = this.getStreakMultiplier(this.streak);
+    const earned = Math.round((target.points + ringBonus) * mult);
+    this.stageScore += earned;
+    this.totalScore += earned;
+
+    this.audio.playShatter(tier, this.streak);
+
+    // Sensory juice: 35ms hitstop + subtle FOV punch on Dead Center hits
+    if (tier === 'deadcenter') {
+      this.hitstopTimer = 0.035;
+      this.fovPunch = 0.85;
+      this.spawnFloatingCallout(
+        impactPoint,
+        `DEAD CENTER! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
+        'deadcenter'
+      );
+    } else if (tier === 'bullseye') {
+      this.spawnFloatingCallout(
+        impactPoint,
+        `BULLSEYE! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
+        'bullseye'
+      );
+    } else {
+      this.spawnFloatingCallout(
+        impactPoint,
+        `+${earned}${mult > 1 ? ` · ${mult}×` : ''}`,
+        'solid'
+      );
     }
 
     this.updateStatsHud();
 
-    // Advance through Levels 1 -> 2 -> 3 -> Boss Level when all circular disk targets are shattered
-    if (this.targets.getRemainingCount() === 0 && this.levelAdvanceTimer === null) {
+    // Stage cleared! Show end-of-stage mastery summary card instead of abrupt auto-advance
+    if (this.targets.getRemainingCount() === 0 && !this.stageCleared) {
+      this.stageCleared = true;
       this.audio.playWaveClear();
-
-      if (this.level < TOTAL_LEVELS) {
-        const clearedLevel = this.level;
-        this.showBanner(`Level ${clearedLevel} Cleared!`, 1500);
-        this.levelAdvanceTimer = window.setTimeout(() => {
-          this.levelAdvanceTimer = null;
-          this.clearProjectiles();
-          this.level += 1;
-          const nextDef = this.targets.spawnLevel(this.level);
-          this.updateStatsHud();
-          this.showBanner(`Level ${nextDef.level}: ${nextDef.name}`, 1800);
-        }, 1600);
-      } else {
-        this.showBanner(`Level ${this.level} Cleared! The Boss awaits...`, 1800);
-        this.levelAdvanceTimer = window.setTimeout(() => {
-          this.levelAdvanceTimer = null;
-          this.enterBossLevel();
-        }, 2000);
-      }
+      this.showBanner(`Stage ${this.level} Cleared!`, 1100);
+      this.scheduleStageSummary(850);
     }
+  }
+
+  private scheduleStageSummary(delayMs: number): void {
+    if (this.summaryDelayTimer !== null) {
+      window.clearTimeout(this.summaryDelayTimer);
+    }
+    const isBoss = this.boss !== null;
+    const run: StageRunResult = {
+      stageNumber: this.level,
+      isBoss,
+      stageName: this.stageName,
+      score: this.stageScore,
+      shotsTaken: Math.max(1, this.stageShots),
+      hits: isBoss ? this.stageShots : this.stageHits,
+      bullseyes: this.stageBullseyes,
+      deadCenters: this.stageDeadCenters,
+      maxStreak: this.stageMaxStreak,
+      parShots: this.stageParShots,
+      parBullseyes: this.stageParBullseyes,
+      twoStarShots: isBoss ? BOSS_STAGE_META.twoStarShots : undefined,
+    };
+
+    const evaluation = this.progression.recordStageClear(run);
+    this.updateStagesButtonLabel();
+
+    this.summaryDelayTimer = window.setTimeout(() => {
+      this.summaryDelayTimer = null;
+      if (this.isAiming) this.cancelAim();
+      this.progression.showStageSummary(run, evaluation);
+    }, delayMs);
   }
 
   private enterBossLevel(): void {
@@ -665,11 +867,23 @@ export class SlingshotGame {
     this.particles.clear();
     this.targets.clear();
     this.disposeBoss();
+    this.slingshot.clearGhostArc();
+    this.lastShotGhostPoints = [];
 
     this.level = BOSS_LEVEL;
+    this.stageName = BOSS_STAGE_META.name;
+    this.stageParShots = BOSS_STAGE_META.parShots;
+    this.stageParBullseyes = 0;
+    this.stageScore = 0;
+    this.stageShots = 0;
+    this.stageHits = 0;
+    this.stageBullseyes = 0;
+    this.stageDeadCenters = 0;
+    this.stageMaxStreak = this.streak;
+    this.stageCleared = false;
     this.bossDefeated = false;
-    this.bossShots = 0;
     this.reloadTimer = 0;
+
     this.slingshot.setBossAmmo(true);
     this.slingshot.setAmmoLoaded(true);
     this.slingshot.updatePouchVisual(this.slingshot.restPouchPos, 0, false);
@@ -677,7 +891,8 @@ export class SlingshotGame {
     this.boss = new BossTower(this.scene, this.world);
     this.applyCameraPose(BOSS_CAMERA);
     this.updateStatsHud();
-    this.showBanner(`Boss Level: ${this.boss.definition.name}`, 2400);
+    this.updateChargeHud();
+    this.showBanner(`Boss Stage: ${this.boss.definition.name}`, 2400);
   }
 
   private disposeBoss(): void {
@@ -691,24 +906,29 @@ export class SlingshotGame {
     if (!this.boss) return;
     const newlyKnocked = this.boss.update();
     if (newlyKnocked > 0 && !this.bossDefeated) {
-      this.score += newlyKnocked * BOSS_POINTS_PER_BLOCK;
+      const gained = newlyKnocked * BOSS_POINTS_PER_BLOCK;
+      this.stageScore += gained;
+      this.totalScore += gained;
       this.audio.playBlockImpact(newlyKnocked);
+      if (newlyKnocked >= 2) {
+        this.cameraShake = Math.min(0.24, this.cameraShake + newlyKnocked * 0.018);
+      }
       this.updateStatsHud();
     }
 
     if (!this.bossDefeated && this.boss.getKnockedFraction() >= BOSS_WIN_FRACTION) {
       this.bossDefeated = true;
-      this.score += BOSS_DEFEAT_BONUS;
+      this.stageCleared = true;
+      this.stageScore += BOSS_DEFEAT_BONUS;
+      this.totalScore += BOSS_DEFEAT_BONUS;
+      this.cameraShake = 0.22;
       this.updateStatsHud();
       this.audio.playWaveClear();
       this.showBanner(
-        `Boss Toppled in ${this.bossShots} shot${this.bossShots === 1 ? '' : 's'}! Score: ${this.score}`,
-        4200
+        `Boss Toppled in ${this.stageShots} shot${this.stageShots === 1 ? '' : 's'}!`,
+        1750
       );
-      this.levelAdvanceTimer = window.setTimeout(() => {
-        this.levelAdvanceTimer = null;
-        this.startNewGame(false);
-      }, 6500);
+      this.scheduleStageSummary(1850);
     }
   }
 
@@ -736,12 +956,43 @@ export class SlingshotGame {
         const hitY = proj.prevPos.y + (currPos.y - proj.prevPos.y) * alpha;
         const dx = hitX - target.position.x;
         const dy = hitY - target.position.y;
+        const dist = Math.hypot(dx, dy);
         const hitRadius = target.radius + PROJECTILE_RADIUS;
 
-        if (dx * dx + dy * dy <= hitRadius * hitRadius) {
+        if (dist <= hitRadius) {
           this.handleTargetHit(target, proj, new THREE.Vector3(hitX, hitY, target.position.z));
+          continue;
+        }
+
+        // Near-miss rim-graze feedback ("SO CLOSE!" / "GRAZE!") for cerebellar error learning
+        const grazeRadius = hitRadius + 0.55;
+        if (dist <= grazeRadius && !proj.grazedTargetIds.has(target.id)) {
+          proj.grazedTargetIds.add(target.id);
+          const isRazorClose = dist <= hitRadius + 0.22;
+          const nx = dist > 0.001 ? dx / dist : 1;
+          const ny = dist > 0.001 ? dy / dist : 0;
+          const rimPoint = new THREE.Vector3(
+            target.position.x + nx * target.radius,
+            target.position.y + ny * target.radius,
+            target.position.z + 0.1
+          );
+          const rimNormal = new THREE.Vector3(nx, ny, 0.2).normalize();
+
+          this.targets.triggerWobble(target, dx, dy);
+          this.particles.spawnRimGraze(rimPoint, rimNormal, isRazorClose);
+          this.audio.playNearMiss(isRazorClose);
+          this.spawnFloatingCallout(rimPoint, isRazorClose ? 'SO CLOSE!' : 'GRAZE!', 'graze');
         }
       }
+    }
+  }
+
+  private resolveMissForProjectile(proj: Projectile): void {
+    if (proj.missResolved || proj.hasHitTarget || this.boss !== null || this.stageCleared) return;
+    proj.missResolved = true;
+    if (proj.id > this.lastScoredShotId && this.streak > 0) {
+      this.streak = 0;
+      this.updateStatsHud();
     }
   }
 
@@ -770,13 +1021,16 @@ export class SlingshotGame {
       }
     });
 
-    // Swept safety check so max-speed shots never miss thin disks
+    // Swept hit + near-miss graze checks
     this.checkSweptTargetHits();
 
-    // Boss tower: sync blocks, track knockdowns, and check the win condition
+    // Boss tower: sync blocks, track knockdowns, and check win condition
     this.updateBoss();
 
-    // Sync projectile visuals & clean up expired shots
+    const deepestTargetZ = this.boss === null ? this.targets.getDeepestTargetZ() : -46;
+    const inBoss = this.boss !== null;
+
+    // Sync projectile visuals, comet trails, ghost arc sampling & immediate miss resolution
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const proj = this.projectiles[i];
       proj.age += dt;
@@ -786,24 +1040,44 @@ export class SlingshotGame {
       proj.mesh.quaternion.set(r.x, r.y, r.z, r.w);
       proj.prevPos.set(t.x, t.y, t.z);
 
-      if (proj.age > 5.5 || t.z < -110 || t.y < -10) {
-        // Only reset target streak during regular disk levels if no newer shot has scored
-        if (
-          this.boss === null &&
-          !proj.hasHitTarget &&
-          proj.id > this.lastScoredShotId &&
-          this.streak > 0
-        ) {
-          this.streak = 0;
-          this.updateStatsHud();
+      // Comet trail & ghost arc sampling while airborne
+      proj.trailAccum += dt;
+      if (proj.trailAccum >= 0.038) {
+        proj.trailAccum = 0;
+        if (proj.age < 1.8 && t.y > 0.28) {
+          this.particles.spawnTrailPuff(proj.mesh.position, inBoss);
         }
+        if (proj.ghostSamplingActive) {
+          if (proj.ghostSamples.length < 32 && t.y > 0.24 && t.z > -52) {
+            proj.ghostSamples.push(proj.mesh.position.clone());
+            if (proj.id === this.latestShotId) {
+              this.slingshot.setGhostArc(proj.ghostSamples);
+            }
+          } else {
+            proj.ghostSamplingActive = false;
+            if (proj.id === this.latestShotId) {
+              this.slingshot.setGhostArc(proj.ghostSamples);
+            }
+          }
+        }
+      }
+
+      // Immediately resolve missed shots once they pass the deepest active target or hit the ground
+      if (!proj.missResolved && !proj.hasHitTarget && !inBoss) {
+        if (t.z < deepestTargetZ - 3.0 || (t.y <= PROJECTILE_RADIUS + 0.08 && proj.age > 0.3)) {
+          this.resolveMissForProjectile(proj);
+        }
+      }
+
+      if (proj.age > 5.5 || t.z < -110 || t.y < -10) {
+        this.resolveMissForProjectile(proj);
         this.removeProjectileAt(i);
       }
     }
   }
 
   private updateSlingshotAndAim(dt: number): void {
-    if (this.isAiming && this.settingsUI.isOpen()) {
+    if (this.isAiming && this.isAnyModalOpen()) {
       this.cancelAim();
     }
 
@@ -817,6 +1091,7 @@ export class SlingshotGame {
     if (this.isAiming) {
       this.holdDuration = Math.min(MAX_CHARGE_SECONDS, this.holdDuration + dt);
       this.chargeFraction = this.holdDuration / MAX_CHARGE_SECONDS;
+      this.audio.updateDrawAudio(this.chargeFraction);
 
       const { pouchPos, launchVelocity } = this.computeAimAndLaunch();
       const displayPouch = pouchPos.clone();
@@ -868,21 +1143,32 @@ export class SlingshotGame {
     this.powerPctEl.textContent = `${pct}%`;
   }
 
+  private updateStagesButtonLabel(): void {
+    if (!this.stagesBtn) return;
+    const rank = this.progression.getRank();
+    this.stagesBtn.textContent = `Stages (${rank.totalStars}★)`;
+  }
+
   private updateStatsHud(): void {
-    this.scoreEl.textContent = String(this.score);
+    this.scoreEl.textContent = String(this.totalScore);
     if (this.boss) {
       this.levelEl.textContent = 'BOSS';
       this.targetsLabelEl.textContent = 'TOWER DOWN';
       const pct = Math.round(this.boss.getKnockedFraction() * 100);
       this.targetsEl.textContent = `${pct}% / ${Math.round(BOSS_WIN_FRACTION * 100)}%`;
-      if (this.bossBtn) this.bossBtn.textContent = 'Restart Boss';
     } else {
       this.levelEl.textContent = `${this.level} / ${TOTAL_LEVELS}`;
       this.targetsLabelEl.textContent = 'TARGETS';
       this.targetsEl.textContent = `${this.targets.getRemainingCount()} / ${this.targets.getTotalCount()}`;
-      if (this.bossBtn) this.bossBtn.textContent = 'Boss Level';
     }
-    this.streakEl.textContent = String(this.streak);
+
+    this.shotsEl.textContent = `${this.stageShots} / ${this.stageParShots}`;
+    this.shotsEl.classList.toggle('is-over-par', this.stageShots > this.stageParShots);
+
+    const mult = this.getStreakMultiplier(this.streak);
+    this.streakEl.textContent = mult > 1 ? `${this.streak} (${mult}×)` : String(this.streak);
+    this.streakPillEl?.classList.toggle('is-hot-streak', this.streak >= 3);
+    this.updateStagesButtonLabel();
   }
 
   private showBanner(text: string, durationMs: number): void {
@@ -900,10 +1186,22 @@ export class SlingshotGame {
     }, durationMs);
   }
 
-  public startNewGame(startInBoss = false): void {
-    if (this.levelAdvanceTimer !== null) {
-      window.clearTimeout(this.levelAdvanceTimer);
-      this.levelAdvanceTimer = null;
+  public loadStage(stageNumber: number, resetSessionScore = false): void {
+    if (this.summaryDelayTimer !== null) {
+      window.clearTimeout(this.summaryDelayTimer);
+      this.summaryDelayTimer = null;
+    }
+    this.progression.close();
+
+    if (resetSessionScore) {
+      this.totalScore = 0;
+      this.streak = 0;
+      this.lastScoredShotId = 0;
+    }
+
+    if (stageNumber >= BOSS_LEVEL) {
+      this.enterBossLevel();
+      return;
     }
 
     this.cancelAim();
@@ -911,29 +1209,33 @@ export class SlingshotGame {
     this.clearProjectiles();
     this.particles.clear();
     this.disposeBoss();
-    this.bossDefeated = false;
-    this.applyCameraPose(LEVEL_CAMERA);
+    this.slingshot.clearGhostArc();
+    this.lastShotGhostPoints = [];
 
-    this.score = 0;
-    this.level = 1;
-    this.streak = 0;
-    this.lastScoredShotId = 0;
+    this.level = THREE.MathUtils.clamp(Math.floor(stageNumber), 1, TOTAL_LEVELS);
+    this.bossDefeated = false;
+    this.stageCleared = false;
+    this.stageScore = 0;
+    this.stageShots = 0;
+    this.stageHits = 0;
+    this.stageBullseyes = 0;
+    this.stageDeadCenters = 0;
+    this.stageMaxStreak = this.streak;
     this.reloadTimer = 0;
+
+    this.applyCameraPose(LEVEL_CAMERA);
     this.slingshot.setBossAmmo(false);
     this.slingshot.setAmmoLoaded(true);
     this.slingshot.updatePouchVisual(this.slingshot.restPouchPos, 0, false);
 
-    if (startInBoss) {
-      this.targets.clear();
-      this.enterBossLevel();
-      this.updateChargeHud();
-      return;
-    }
-
     const def = this.targets.spawnLevel(this.level);
+    this.stageName = def.name;
+    this.stageParShots = def.parShots;
+    this.stageParBullseyes = def.parBullseyes;
+
     this.updateStatsHud();
     this.updateChargeHud();
-    this.showBanner(`Level ${def.level}: ${def.name}`, 1800);
+    this.showBanner(`Stage ${def.level}: ${def.name} · Par ${def.parShots}`, 1900);
   }
 
   public start(): void {
@@ -949,14 +1251,19 @@ export class SlingshotGame {
       this.settingsUI.updateFps(rawDt);
       this.backdrop.update(frameDt);
       this.updateSlingshotAndAim(frameDt);
+      this.updateCameraEffects(frameDt);
 
-      this.physicsAccumulator += frameDt;
-      while (this.physicsAccumulator >= this.fixedDt) {
-        this.stepPhysics(this.fixedDt);
-        this.physicsAccumulator -= this.fixedDt;
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - frameDt);
+      } else {
+        this.physicsAccumulator += frameDt;
+        while (this.physicsAccumulator >= this.fixedDt) {
+          this.stepPhysics(this.fixedDt);
+          this.physicsAccumulator -= this.fixedDt;
+        }
+        this.particles.update(frameDt);
       }
 
-      this.particles.update(frameDt);
       this.renderer.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -966,13 +1273,15 @@ export class SlingshotGame {
     if (this.disposed) return;
     this.disposed = true;
 
+    this.audio.stopDrawAudio();
+
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    if (this.levelAdvanceTimer !== null) {
-      window.clearTimeout(this.levelAdvanceTimer);
-      this.levelAdvanceTimer = null;
+    if (this.summaryDelayTimer !== null) {
+      window.clearTimeout(this.summaryDelayTimer);
+      this.summaryDelayTimer = null;
     }
     if (this.bannerTimeout !== null) {
       window.clearTimeout(this.bannerTimeout);
@@ -995,6 +1304,7 @@ export class SlingshotGame {
     this.disposeBoss();
     this.backdrop.dispose();
     this.settingsUI.dispose();
+    this.progression.dispose();
     this.projectileGeo.dispose();
     this.projectileMat.dispose();
     this.bossProjectileGeo.dispose();

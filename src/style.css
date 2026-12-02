@@ -102,6 +102,19 @@ body {
   white-space: nowrap;
 }
 
+.stat-value.is-over-par {
+  color: #fbbf24;
+}
+
+.stat-pill.is-hot-streak {
+  border-color: rgba(251, 191, 36, 0.72);
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.35), 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.stat-pill.is-hot-streak .stat-value {
+  color: #fde047;
+}
+
 .charge-panel {
   position: fixed;
   right: calc(22px + var(--safe-right));
@@ -362,27 +375,27 @@ body {
 
   .hud-top {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
     width: 100%;
     padding-right: 0;
   }
 
   .stat-pill {
     min-width: 0;
-    padding: 6px 8px;
+    padding: 6px 4px;
     border-radius: 10px;
     align-items: center;
     text-align: center;
   }
 
   .stat-label {
-    font-size: 9px;
-    letter-spacing: 0.08em;
+    font-size: 8px;
+    letter-spacing: 0.06em;
   }
 
   .stat-value {
-    font-size: 15px;
+    font-size: 13px;
   }
 
   .charge-panel {

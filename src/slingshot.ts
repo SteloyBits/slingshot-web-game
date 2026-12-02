@@ -28,6 +28,13 @@ export class SlingshotRig {
   private readonly impactMarker: THREE.Mesh;
   private readonly dotCount = 36;
 
+  // Previous-shot ghost arc for instant cerebellar recalibration
+  private readonly ghostGroup = new THREE.Group();
+  private readonly ghostDots: THREE.Mesh[] = [];
+  private readonly ghostEndRing: THREE.Mesh;
+  private readonly ghostDotCount = 32;
+  private hasGhostArc = false;
+
   private readonly pouchPos = new THREE.Vector3().copy(this.restPouchPos);
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
@@ -175,8 +182,35 @@ export class SlingshotRig {
     this.trajectoryGroup.add(this.impactMarker);
 
     this.trajectoryGroup.visible = false;
+
+    // Ghost arc pool showing the player's last shot path while aiming the next shot
+    for (let i = 0; i < this.ghostDotCount; i++) {
+      const ghostMat = new THREE.MeshBasicMaterial({
+        color: 0xc4b5fd,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      });
+      const gDot = new THREE.Mesh(dotGeo, ghostMat);
+      gDot.visible = false;
+      this.ghostGroup.add(gDot);
+      this.ghostDots.push(gDot);
+    }
+    const ghostEndMat = new THREE.MeshBasicMaterial({
+      color: 0xc4b5fd,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.ghostEndRing = new THREE.Mesh(impactGeo, ghostEndMat);
+    this.ghostEndRing.visible = false;
+    this.ghostGroup.add(this.ghostEndRing);
+    this.ghostGroup.visible = false;
+
     scene.add(this.root);
     scene.add(this.trajectoryGroup);
+    scene.add(this.ghostGroup);
 
     this.updatePouchVisual(this.restPouchPos, 0, true);
   }
@@ -188,6 +222,46 @@ export class SlingshotRig {
   public setBossAmmo(isBoss: boolean): void {
     this.loadedBall.material = isBoss ? this.bossBallMat : this.standardBallMat;
     this.loadedBall.scale.setScalar(isBoss ? 0.24 / 0.18 : 1);
+  }
+
+  public setGhostArc(points: THREE.Vector3[]): void {
+    const count = Math.min(points.length, this.ghostDotCount);
+    this.hasGhostArc = count >= 2;
+
+    for (let i = 0; i < this.ghostDotCount; i++) {
+      const dot = this.ghostDots[i];
+      if (i < count) {
+        dot.visible = true;
+        dot.position.copy(points[i]);
+        const frac = i / Math.max(1, count - 1);
+        dot.scale.setScalar(THREE.MathUtils.lerp(0.085, 0.048, frac));
+        const mat = dot.material as THREE.MeshBasicMaterial;
+        mat.opacity = THREE.MathUtils.lerp(0.32, 0.14, frac);
+      } else {
+        dot.visible = false;
+      }
+    }
+
+    if (this.hasGhostArc) {
+      this.ghostEndRing.visible = true;
+      this.ghostEndRing.position.copy(points[count - 1]);
+      this.ghostEndRing.scale.setScalar(0.85);
+    } else {
+      this.ghostEndRing.visible = false;
+    }
+  }
+
+  public setGhostArcVisible(visible: boolean): void {
+    this.ghostGroup.visible = visible && this.hasGhostArc;
+  }
+
+  public clearGhostArc(): void {
+    this.hasGhostArc = false;
+    this.ghostGroup.visible = false;
+    this.ghostEndRing.visible = false;
+    for (const dot of this.ghostDots) {
+      dot.visible = false;
+    }
   }
 
   public getPouchPosition(): THREE.Vector3 {
