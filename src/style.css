@@ -5,6 +5,10 @@
   --text-muted: rgba(226, 232, 240, 0.78);
   --accent: #f59e0b;
   --accent-hot: #ef4444;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 * {
@@ -13,12 +17,14 @@
   padding: 0;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
 body {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;
   background: #101827;
@@ -31,6 +37,7 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   cursor: crosshair;
   touch-action: none;
 }
@@ -45,11 +52,15 @@ body {
 #hud {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
   pointer-events: none;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 18px 22px;
+  padding: calc(18px + var(--safe-top)) calc(22px + var(--safe-right))
+    calc(18px + var(--safe-bottom)) calc(22px + var(--safe-left));
   z-index: 10;
 }
 
@@ -58,6 +69,7 @@ body {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  padding-right: 230px;
 }
 
 .stat-pill {
@@ -79,6 +91,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .stat-value {
@@ -86,12 +99,13 @@ body {
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .charge-panel {
   position: fixed;
-  right: 22px;
-  top: 18px;
+  right: calc(22px + var(--safe-right));
+  top: calc(18px + var(--safe-top));
   width: 210px;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
@@ -203,12 +217,18 @@ body {
 
 .controls-hint .dot {
   opacity: 0.45;
+  margin: 0 5px;
+}
+
+.hint-mobile {
+  display: none;
 }
 
 .hud-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 
 .reset-btn {
@@ -226,6 +246,7 @@ body {
   padding: 9px 16px;
   border-radius: 999px;
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  white-space: nowrap;
 }
 
 .reset-btn:hover {
@@ -250,6 +271,21 @@ body {
 .boss-btn:hover {
   background: rgba(180, 83, 9, 0.42);
   border-color: rgba(251, 191, 36, 0.8);
+}
+
+.cancel-btn {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.65);
+  color: #fee2e2;
+}
+
+.cancel-btn:hover {
+  background: rgba(153, 27, 27, 0.82);
+  border-color: rgba(252, 165, 165, 0.8);
+}
+
+.cancel-btn.is-hidden {
+  display: none;
 }
 
 .init-error {
@@ -283,31 +319,228 @@ body {
   color: rgba(226, 232, 240, 0.82);
 }
 
-@media (max-width: 720px) {
+/* Tablets (portrait & landscape) */
+@media (max-width: 1024px) {
+  #hud {
+    padding: calc(14px + var(--safe-top)) calc(16px + var(--safe-right))
+      calc(14px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  }
+
   .hud-top {
-    padding-right: 126px;
     gap: 8px;
+    padding-right: 204px;
   }
 
   .stat-pill {
-    min-width: 78px;
-    padding: 6px 10px;
+    min-width: 82px;
+    padding: 7px 11px;
   }
 
   .stat-value {
-    font-size: 17px;
+    font-size: 18px;
   }
 
   .charge-panel {
-    position: static;
+    right: calc(16px + var(--safe-right));
+    top: calc(14px + var(--safe-top));
+    width: 186px;
+    padding: 8px 12px;
+  }
+
+  .reset-btn {
+    min-height: 40px;
+    padding: 9px 15px;
+  }
+}
+
+/* Mobile phones & compact narrow viewports */
+@media (max-width: 720px) {
+  #hud {
+    padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right))
+      calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));
+  }
+
+  .hud-top {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
     width: 100%;
-    max-width: 240px;
-    align-self: flex-start;
-    margin-top: 8px;
+    padding-right: 0;
+  }
+
+  .stat-pill {
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 10px;
+    align-items: center;
+    text-align: center;
+  }
+
+  .stat-label {
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+
+  .stat-value {
+    font-size: 15px;
+  }
+
+  .charge-panel {
+    position: fixed;
+    top: calc(64px + var(--safe-top));
+    left: calc(12px + var(--safe-left));
+    right: auto;
+    width: min(176px, calc(100vw - 140px));
+    padding: 7px 10px;
+    border-radius: 10px;
+  }
+
+  .charge-header {
+    font-size: 9px;
+    margin-bottom: 5px;
+  }
+
+  #power-pct {
+    font-size: 12px;
+  }
+
+  .charge-track {
+    height: 6px;
+  }
+
+  .banner {
+    top: 26%;
+    padding: 10px 18px;
+  }
+
+  .hud-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
 
   .controls-hint {
+    justify-content: center;
+    text-align: center;
+    padding: 7px 12px;
     font-size: 12px;
-    border-radius: 14px;
+    border-radius: 12px;
+  }
+
+  .hint-desktop {
+    display: none;
+  }
+
+  .hint-mobile {
+    display: inline;
+  }
+
+  .hud-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .reset-btn {
+    flex: 1 1 0;
+    max-width: 168px;
+    min-height: 42px;
+    padding: 8px 12px;
+    font-size: 12px;
+    text-align: center;
+  }
+}
+
+/* Very small phones (<= 400px width) */
+@media (max-width: 400px) {
+  .stat-pill {
+    padding: 5px 5px;
+  }
+
+  .stat-label {
+    font-size: 8px;
+    letter-spacing: 0.05em;
+  }
+
+  .stat-value {
+    font-size: 13px;
+  }
+
+  .charge-panel {
+    top: calc(58px + var(--safe-top));
+    width: min(155px, calc(100vw - 120px));
+  }
+
+  .controls-hint {
+    font-size: 11px;
+    padding: 6px 10px;
+  }
+}
+
+/* Landscape mobile phones (short screen height) */
+@media (max-height: 500px) and (orientation: landscape) {
+  #hud {
+    padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right))
+      calc(8px + var(--safe-bottom)) calc(12px + var(--safe-left));
+  }
+
+  .hud-top {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    width: auto;
+    padding-right: 260px;
+  }
+
+  .stat-pill {
+    min-width: 68px;
+    padding: 4px 8px;
+    border-radius: 9px;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .stat-label {
+    font-size: 8px;
+  }
+
+  .stat-value {
+    font-size: 14px;
+  }
+
+  .charge-panel {
+    position: fixed;
+    top: calc(8px + var(--safe-top));
+    left: auto;
+    right: calc(12px + var(--safe-right));
+    width: 158px;
+    padding: 6px 10px;
+  }
+
+  .banner {
+    top: 19%;
+    padding: 8px 16px;
+  }
+
+  .controls-hint {
+    display: none;
+  }
+
+  .hud-bottom {
+    flex-direction: row;
+    justify-content: flex-end;
+  }
+
+  .hud-actions {
+    width: auto;
+    margin-left: auto;
+  }
+
+  .reset-btn {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 12px;
   }
 }

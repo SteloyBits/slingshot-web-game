@@ -39,20 +39,30 @@ const BOSS_DEFEAT_BONUS = 2000;
 interface CameraPose {
   fov: number;
   minHorizontalFov: number;
+  maxPortraitFov: number;
+  portraitPullbackZ: number;
+  portraitLookYOffset: number;
   position: THREE.Vector3;
   lookAt: THREE.Vector3;
 }
 
-// Both poses are fixed behind the stationary slingshot; the boss pose pulls back and tilts up to frame the 33 m tower.
+// Both poses are fixed behind the stationary slingshot; on narrower tablet/phone screens
+// they smoothly widen FOV and pull slightly back in Z to frame all targets and the 33 m tower cleanly.
 const LEVEL_CAMERA: CameraPose = {
   fov: 52,
-  minHorizontalFov: 58,
+  minHorizontalFov: 60,
+  maxPortraitFov: 74,
+  portraitPullbackZ: 3.1,
+  portraitLookYOffset: 0.35,
   position: new THREE.Vector3(0, 3.35, 6.0),
   lookAt: new THREE.Vector3(0, 2.65, -24),
 };
 const BOSS_CAMERA: CameraPose = {
   fov: 70,
-  minHorizontalFov: 60,
+  minHorizontalFov: 62,
+  maxPortraitFov: 78,
+  portraitPullbackZ: 3.6,
+  portraitLookYOffset: 1.1,
   position: new THREE.Vector3(0, 3.6, 9.5),
   lookAt: new THREE.Vector3(0, 9.5, -24),
 };
@@ -103,6 +113,7 @@ export class SlingshotGame {
   // Aiming & Z-draw charge state
   private isAiming = false;
   private activePointerId: number | null = null;
+  private activePointerType = 'mouse';
   private aimNdc = new THREE.Vector2(0, 0.12);
   private holdDuration = 0;
   private chargeFraction = 0;
@@ -132,7 +143,8 @@ export class SlingshotGame {
   private rafId: number | null = null;
   private disposed = false;
 
-  // Bound window listeners for clean disposal
+  // Bound window/viewport listeners for clean disposal
+  private resizeObserver: ResizeObserver | null = null;
   private readonly onWindowBlur = (): void => {
     if (this.isAiming) this.cancelAim();
   };
@@ -141,9 +153,8 @@ export class SlingshotGame {
       this.cancelAim();
     }
   };
-  private readonly onWindowResize = (): void => {
-    this.applyCameraPose(this.activeCameraPose);
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  private readonly onViewportResize = (): void => {
+    this.syncViewportSize();
   };
 
   // HUD elements
@@ -158,6 +169,7 @@ export class SlingshotGame {
   private readonly bannerEl: HTMLElement;
   private readonly resetBtn: HTMLButtonElement;
   private readonly bossBtn: HTMLButtonElement | null;
+  private readonly cancelShotBtn: HTMLButtonElement | null;
 
   constructor(private readonly container: HTMLElement) {
     this.scoreEl = document.getElementById('score-value')!;
@@ -171,11 +183,10 @@ export class SlingshotGame {
     this.bannerEl = document.getElementById('banner')!;
     this.resetBtn = document.getElementById('reset-btn') as HTMLButtonElement;
     this.bossBtn = document.getElementById('boss-btn') as HTMLButtonElement | null;
+    this.cancelShotBtn = document.getElementById('cancel-shot-btn') as HTMLButtonElement | null;
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -185,8 +196,9 @@ export class SlingshotGame {
     // Scene & Fixed Camera behind the stationary slingshot
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 340);
-    this.applyCameraPose(LEVEL_CAMERA);
+    const { width, height } = this.getViewportDimensions();
+    this.camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 340);
+    this.syncViewportSize();
 
     // Rapier 3D Physics World
     this.world = new RAPIER.World({ x: 0, y: GRAVITY_Y, z: 0 });
@@ -215,22 +227,62 @@ export class SlingshotGame {
     this.startNewGame(startInBoss);
   }
 
-  private applyCameraPose(pose: CameraPose): void {
-    this.activeCameraPose = pose;
-    const aspect = Math.max(0.25, window.innerWidth / Math.max(1, window.innerHeight));
-    let effectiveFov = pose.fov;
+  private getViewportDimensions(): { width: number; height: number } {
+    const vv = window.visualViewport;
+    const width = Math.max(
+      1,
+      Math.round(this.container.clientWidth || vv?.width || window.innerWidth || 1)
+    );
+    const height = Math.max(
+      1,
+      Math.round(this.container.clientHeight || vv?.height || window.innerHeight || 1)
+    );
+    return { width, height };
+  }
 
-    // On narrow portrait mobile viewports, widen vertical FOV enough to keep outer targets in view
-    if (aspect < 1) {
+  private syncViewportSize(): void {
+    const { width, height } = this.getViewportDimensions();
+    const isSmallScreen = Math.min(width, height) <= 768;
+    const maxPixelRatio = isSmallScreen ? 1.5 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+    this.renderer.setSize(width, height, false);
+    this.applyCameraPose(this.activeCameraPose, width, height);
+  }
+
+  private applyCameraPose(pose: CameraPose, explicitWidth?: number, explicitHeight?: number): void {
+    this.activeCameraPose = pose;
+    const dims =
+      explicitWidth && explicitHeight
+        ? { width: explicitWidth, height: explicitHeight }
+        : this.getViewportDimensions();
+    const aspect = Math.max(0.3, dims.width / Math.max(1, dims.height));
+
+    let effectiveFov = pose.fov;
+    let extraZ = 0;
+    let extraLookY = 0;
+
+    if (aspect < 1.15) {
+      // Narrow tablet portrait & phone portrait: combine moderate FOV widening with subtle Z pullback
+      // so outer targets and the 33 m Boss Tower stay framed without extreme fisheye distortion.
+      const narrowFactor = THREE.MathUtils.clamp((1.15 - aspect) / 0.7, 0, 1);
       const minHalfHFovRad = THREE.MathUtils.degToRad(pose.minHorizontalFov * 0.5);
       const neededVFovDeg = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(minHalfHFovRad) / aspect));
-      effectiveFov = THREE.MathUtils.clamp(Math.max(pose.fov, neededVFovDeg), pose.fov, 88);
+      effectiveFov = THREE.MathUtils.clamp(
+        Math.max(pose.fov, neededVFovDeg),
+        pose.fov,
+        pose.maxPortraitFov
+      );
+      extraZ = pose.portraitPullbackZ * narrowFactor;
+      extraLookY = pose.portraitLookYOffset * narrowFactor;
+    } else if (dims.height <= 480 && aspect > 1.55) {
+      // Short landscape phone: slight vertical breathing room for high arcs
+      effectiveFov = Math.min(pose.fov + 4, 78);
     }
 
     this.camera.aspect = aspect;
     this.camera.fov = effectiveFov;
-    this.camera.position.copy(pose.position);
-    this.camera.lookAt(pose.lookAt);
+    this.camera.position.set(pose.position.x, pose.position.y + extraLookY * 0.35, pose.position.z + extraZ);
+    this.camera.lookAt(pose.lookAt.x, pose.lookAt.y + extraLookY, pose.lookAt.z);
     this.camera.updateProjectionMatrix();
   }
 
@@ -274,17 +326,19 @@ export class SlingshotGame {
         // Ignore if pointer was cancelled before capture
       }
       this.activePointerId = e.pointerId;
+      this.activePointerType = e.pointerType || 'mouse';
       this.isAiming = true;
       this.isRebounding = false;
       this.holdDuration = 0;
       this.chargeFraction = 0;
-      this.updateAimFromPointer(e.clientX, e.clientY);
+      this.updateAimFromPointer(e.clientX, e.clientY, this.activePointerType);
       this.chargePanelEl.classList.add('active');
+      this.setCancelShotVisible(true);
     });
 
     canvas.addEventListener('pointermove', (e) => {
       if (!this.isAiming || e.pointerId !== this.activePointerId) return;
-      this.updateAimFromPointer(e.clientX, e.clientY);
+      this.updateAimFromPointer(e.clientX, e.clientY, this.activePointerType);
     });
 
     const handleRelease = (e: PointerEvent) => {
@@ -315,7 +369,29 @@ export class SlingshotGame {
 
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('keydown', this.onWindowKeyDown);
-    window.addEventListener('resize', this.onWindowResize);
+    window.addEventListener('resize', this.onViewportResize);
+    window.addEventListener('orientationchange', this.onViewportResize);
+    window.visualViewport?.addEventListener('resize', this.onViewportResize);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.syncViewportSize();
+      });
+      this.resizeObserver.observe(this.container);
+    }
+
+    if (this.cancelShotBtn) {
+      this.cancelShotBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.isAiming) this.cancelAim();
+      });
+      this.cancelShotBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.isAiming) this.cancelAim();
+      });
+    }
 
     this.resetBtn.addEventListener('click', () => {
       this.startNewGame(false);
@@ -333,12 +409,23 @@ export class SlingshotGame {
     }
   }
 
-  private updateAimFromPointer(clientX: number, clientY: number): void {
+  private setCancelShotVisible(visible: boolean): void {
+    if (!this.cancelShotBtn) return;
+    this.cancelShotBtn.classList.toggle('is-hidden', !visible);
+  }
+
+  private updateAimFromPointer(clientX: number, clientY: number, pointerType = 'mouse'): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+    let ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    // On touch screens, nudge aim slightly above the fingertip so your thumb doesn't hide the target
+    if (pointerType === 'touch') {
+      ny += 0.08;
+    }
+
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
 
     this.aimNdc.set(
@@ -407,6 +494,7 @@ export class SlingshotGame {
     this.isAiming = false;
     this.activePointerId = null;
     this.chargePanelEl.classList.remove('active');
+    this.setCancelShotVisible(false);
     this.slingshot.updateTrajectory(false, pouchPos, launchVelocity, GRAVITY_Y, 0, []);
     this.slingshot.setAmmoLoaded(false);
     this.reloadTimer = RELOAD_DELAY;
@@ -435,6 +523,7 @@ export class SlingshotGame {
     this.holdDuration = 0;
     this.chargeFraction = 0;
     this.chargePanelEl.classList.remove('active');
+    this.setCancelShotVisible(false);
     this.slingshot.updateTrajectory(
       false,
       this.slingshot.restPouchPos,
@@ -892,7 +981,13 @@ export class SlingshotGame {
 
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('keydown', this.onWindowKeyDown);
-    window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('resize', this.onViewportResize);
+    window.removeEventListener('orientationchange', this.onViewportResize);
+    window.visualViewport?.removeEventListener('resize', this.onViewportResize);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
 
     this.clearProjectiles();
     this.particles.clear();
