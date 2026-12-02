@@ -331,11 +331,16 @@ export class SlingshotRig {
     chargeFraction: number,
     targets: TargetPreviewCollider[],
     projectileRadius = 0.18,
-    customSegmentHit?: (a: THREE.Vector3, b: THREE.Vector3, radius: number) => THREE.Vector3 | null
+    customSegmentHit?: (a: THREE.Vector3, b: THREE.Vector3, radius: number) => THREE.Vector3 | null,
+    guideFraction = 1.0,
+    showImpactMarker = true
   ): void {
     this.trajectoryGroup.visible = visible;
     this.impactMarker.visible = false;
     if (!visible) return;
+
+    const clampedFraction = THREE.MathUtils.clamp(guideFraction, 0.12, 1.0);
+    const activeDotCount = Math.max(4, Math.round(this.dotCount * clampedFraction));
 
     const lowColor = new THREE.Color(0x7dd3fc);
     const midColor = new THREE.Color(0xfbbf24);
@@ -352,7 +357,7 @@ export class SlingshotRig {
 
     for (let i = 0; i < this.dotCount; i++) {
       const dot = this.trajectoryDots[i];
-      if (blocked) {
+      if (blocked || i >= activeDotCount) {
         dot.visible = false;
         continue;
       }
@@ -370,12 +375,14 @@ export class SlingshotRig {
         (customSegmentHit ? customSegmentHit(prevPoint, currPoint, projectileRadius) : null);
       if (hitTarget) {
         dot.visible = false;
-        this.impactMarker.visible = true;
-        this.impactMarker.position.copy(hitTarget);
-        this.impactMarker.position.z += 0.16;
-        this.impactMarker.rotation.set(0, 0, 0);
-        const markerMat = this.impactMarker.material as THREE.MeshBasicMaterial;
-        markerMat.color.setHex(0xfef08a);
+        if (showImpactMarker) {
+          this.impactMarker.visible = true;
+          this.impactMarker.position.copy(hitTarget);
+          this.impactMarker.position.z += 0.16;
+          this.impactMarker.rotation.set(0, 0, 0);
+          const markerMat = this.impactMarker.material as THREE.MeshBasicMaterial;
+          markerMat.color.setHex(0xfef08a);
+        }
         blocked = true;
         continue;
       }
@@ -385,11 +392,13 @@ export class SlingshotRig {
         const denom = prevPoint.y - currPoint.y;
         const alpha = denom > 0.0001 ? (prevPoint.y - projectileRadius) / denom : 0;
         const groundHit = prevPoint.clone().lerp(currPoint, THREE.MathUtils.clamp(alpha, 0, 1));
-        this.impactMarker.visible = true;
-        this.impactMarker.position.set(groundHit.x, 0.08, groundHit.z);
-        this.impactMarker.rotation.set(-Math.PI / 2, 0, 0);
-        const markerMat = this.impactMarker.material as THREE.MeshBasicMaterial;
-        markerMat.color.copy(baseColor);
+        if (showImpactMarker) {
+          this.impactMarker.visible = true;
+          this.impactMarker.position.set(groundHit.x, 0.08, groundHit.z);
+          this.impactMarker.rotation.set(-Math.PI / 2, 0, 0);
+          const markerMat = this.impactMarker.material as THREE.MeshBasicMaterial;
+          markerMat.color.copy(baseColor);
+        }
         dot.visible = false;
         blocked = true;
         continue;
@@ -398,13 +407,15 @@ export class SlingshotRig {
       dot.visible = true;
       dot.position.copy(currPoint);
 
-      const progress = i / (this.dotCount - 1);
-      const radius = THREE.MathUtils.lerp(0.115, 0.055, progress);
+      const progress = i / Math.max(1, activeDotCount - 1);
+      const radius = THREE.MathUtils.lerp(0.115, 0.052, progress);
       dot.scale.setScalar(radius);
 
       const mat = dot.material as THREE.MeshBasicMaterial;
       mat.color.copy(baseColor);
-      mat.opacity = THREE.MathUtils.lerp(0.95, 0.25, progress);
+      // Taper opacity smoothly to a whisper at the stub tip when weaned below 100%
+      const tailOpacity = clampedFraction < 0.99 ? 0.08 : 0.25;
+      mat.opacity = THREE.MathUtils.lerp(0.95, tailOpacity, progress);
 
       prevPoint.copy(currPoint);
     }

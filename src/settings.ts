@@ -4,12 +4,14 @@ export interface GameSettings {
   audioEnabled: boolean;
   showFps: boolean;
   showTrajectoryGuide: boolean;
+  dynamicGuideWeaning: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
   audioEnabled: true,
   showFps: false,
   showTrajectoryGuide: true,
+  dynamicGuideWeaning: true,
 };
 
 type SettingKey = keyof GameSettings;
@@ -45,7 +47,12 @@ const SETTING_DESCRIPTORS: readonly SettingDescriptor[] = [
   {
     key: 'showTrajectoryGuide',
     label: 'Gravity Guide Line',
-    description: 'Show ballistic trajectory arc while aiming',
+    description: 'Show ballistic arc while aiming (Off = +25% Marksman Bonus)',
+  },
+  {
+    key: 'dynamicGuideWeaning',
+    label: 'Stage Guide Weaning',
+    description: 'Shorten guide on harder stages (Off = Always Full Guide)',
   },
 ];
 
@@ -63,6 +70,9 @@ function sanitizePartialSettings(input: unknown): Partial<GameSettings> {
   }
   if (typeof record.showTrajectoryGuide === 'boolean') {
     result.showTrajectoryGuide = record.showTrajectoryGuide;
+  }
+  if (typeof record.dynamicGuideWeaning === 'boolean') {
+    result.dynamicGuideWeaning = record.dynamicGuideWeaning;
   }
   return result;
 }

@@ -10,6 +10,7 @@ import { ProgressionManager, StageRunResult } from './progression';
 import { GameSettings, SettingsUI } from './settings';
 import { SlingshotRig } from './slingshot';
 import { DiskTarget, TargetManager } from './targets';
+import { WindSample, WindSystem } from './wind';
 
 interface Projectile {
   id: number;
@@ -20,6 +21,8 @@ interface Projectile {
   age: number;
   hasHitTarget: boolean;
   missResolved: boolean;
+  deflectedByShield: boolean;
+  hitTargetIds: Set<number>;
   grazedTargetIds: Set<number>;
   trailAccum: number;
   ghostSamples: THREE.Vector3[];
@@ -85,10 +88,15 @@ export class SlingshotGame {
   private readonly targets: TargetManager;
   private readonly particles: ShatterParticleSystem;
   private readonly audio = new SoundEffects();
+  private readonly wind = new WindSystem();
   private readonly settingsUI: SettingsUI;
   private readonly progression: ProgressionManager;
 
   private showTrajectoryGuide = true;
+  private dynamicGuideWeaning = true;
+  private stageGuideFraction = 1.0;
+  private stageShowImpactMarker = true;
+  private focusSlowMoTimer = 0;
   private activeCameraPose: CameraPose = LEVEL_CAMERA;
   private baseCameraPos = new THREE.Vector3();
   private baseCameraLookAt = new THREE.Vector3();
@@ -195,6 +203,9 @@ export class SlingshotGame {
   private readonly chargePanelEl: HTMLElement;
   private readonly chargeFillEl: HTMLElement;
   private readonly powerPctEl: HTMLElement;
+  private readonly windPillEl: HTMLElement | null;
+  private readonly windArrowEl: HTMLElement | null;
+  private readonly windSpeedEl: HTMLElement | null;
   private readonly bannerEl: HTMLElement;
   private readonly resetBtn: HTMLButtonElement;
   private readonly stagesBtn: HTMLButtonElement | null;
@@ -211,6 +222,9 @@ export class SlingshotGame {
     this.chargePanelEl = document.getElementById('charge-panel')!;
     this.chargeFillEl = document.getElementById('charge-fill')!;
     this.powerPctEl = document.getElementById('power-pct')!;
+    this.windPillEl = document.getElementById('wind-pill');
+    this.windArrowEl = document.getElementById('wind-arrow');
+    this.windSpeedEl = document.getElementById('wind-speed');
     this.bannerEl = document.getElementById('banner')!;
     this.resetBtn = document.getElementById('reset-btn') as HTMLButtonElement;
     this.stagesBtn = document.getElementById('stages-btn') as HTMLButtonElement | null;
@@ -374,6 +388,7 @@ export class SlingshotGame {
   private applySettings(settings: GameSettings): void {
     this.audio.setEnabled(settings.audioEnabled);
     this.showTrajectoryGuide = settings.showTrajectoryGuide;
+    this.dynamicGuideWeaning = settings.dynamicGuideWeaning;
 
     if (!this.showTrajectoryGuide) {
       this.slingshot.updateTrajectory(
@@ -385,6 +400,19 @@ export class SlingshotGame {
         []
       );
     }
+  }
+
+  private updateWindHud(sample: WindSample): void {
+    if (!this.windPillEl || !this.windArrowEl || !this.windSpeedEl) return;
+    if (sample.speed < 0.2) {
+      this.windPillEl.classList.add('is-hidden');
+      return;
+    }
+    this.windPillEl.classList.remove('is-hidden');
+    this.windPillEl.classList.toggle('is-gusting', sample.isGusting);
+    const angleDeg = (Math.atan2(sample.z, sample.x) * 180) / Math.PI;
+    this.windArrowEl.style.transform = `rotate(${angleDeg.toFixed(0)}deg)`;
+    this.windSpeedEl.textContent = sample.speed.toFixed(1);
   }
 
   private bindEvents(): void {
@@ -670,6 +698,8 @@ export class SlingshotGame {
       age: 0,
       hasHitTarget: false,
       missResolved: false,
+      deflectedByShield: false,
+      hitTargetIds: new Set<number>(),
       grazedTargetIds: new Set<number>(),
       trailAccum: 0,
       ghostSamples: this.lastShotGhostPoints,
@@ -704,7 +734,7 @@ export class SlingshotGame {
   private spawnFloatingCallout(
     worldPos: THREE.Vector3,
     text: string,
-    variant: 'deadcenter' | 'bullseye' | 'solid' | 'graze'
+    variant: 'deadcenter' | 'bullseye' | 'solid' | 'graze' | 'armor' | 'resonator' | 'hazard'
   ): void {
     if (this.activeCallouts >= 8) return;
 
@@ -730,11 +760,67 @@ export class SlingshotGame {
   }
 
   private handleTargetHit(target: DiskTarget, projectile: Projectile, impactPoint: THREE.Vector3): void {
-    if (target.destroyed) return;
+    if (target.destroyed || !target.isExposed || projectile.hitTargetIds.has(target.id)) return;
+    projectile.hitTargetIds.add(target.id);
 
     const vel = projectile.body.linvel();
     const impactVelocity = new THREE.Vector3(vel.x, vel.y, vel.z);
 
+    if (projectile.ghostSamplingActive) {
+      projectile.ghostSamples.push(impactPoint.clone());
+      projectile.ghostSamplingActive = false;
+      if (projectile.id === this.latestShotId) {
+        this.slingshot.setGhostArc(projectile.ghostSamples);
+      }
+    }
+
+    // 1. Crimson Hazard decoy: resets streak & deducts 100 stage points (infinite shots remain!)
+    if (target.kind === 'hazard') {
+      this.particles.spawnDiskShatter(
+        target.position.clone(),
+        target.radius,
+        impactPoint,
+        impactVelocity,
+        target.palette.shardColors,
+        false
+      );
+      this.targets.destroyTarget(target);
+      this.audio.playHazardHit();
+      projectile.missResolved = true;
+      this.streak = 0;
+      const penalty = Math.min(this.stageScore, 100);
+      this.stageScore -= penalty;
+      this.totalScore = Math.max(0, this.totalScore - penalty);
+      this.spawnFloatingCallout(impactPoint, 'HAZARD! -100', 'hazard');
+      this.updateStatsHud();
+      return;
+    }
+
+    // 2. Armored 2-HP disk: first hit cracks steel collar & exposes glowing molten core
+    if (target.hp > 1 && this.targets.crackArmor(target)) {
+      if (!projectile.hasHitTarget) {
+        this.stageHits += 1;
+      }
+      projectile.hasHitTarget = true;
+      projectile.missResolved = true;
+      this.lastScoredShotId = Math.max(this.lastScoredShotId, projectile.id);
+      this.streak += 1;
+      this.stageMaxStreak = Math.max(this.stageMaxStreak, this.streak);
+
+      const mult = this.getStreakMultiplier(this.streak);
+      const marksmanMult = this.showTrajectoryGuide ? 1.0 : 1.25;
+      const crackPts = Math.round(50 * mult * marksmanMult);
+      this.stageScore += crackPts;
+      this.totalScore += crackPts;
+
+      this.particles.spawnArmorCrack(target.position.clone(), target.radius);
+      this.audio.playArmorCrack();
+      this.spawnFloatingCallout(impactPoint, `ARMOR CRACKED! +${crackPts}`, 'armor');
+      this.updateStatsHud();
+      return;
+    }
+
+    // 3. Standard / Cracked / Pop-Up / Resonator shatter
     // 4-tier precision ring scoring matching textures.ts visual bullseye rings
     const radialDist = Math.hypot(
       impactPoint.x - target.position.x,
@@ -759,14 +845,16 @@ export class SlingshotGame {
     }
 
     const isBullseye = tier === 'deadcenter' || tier === 'bullseye';
+    const isResonator = target.kind === 'resonator';
+    const destroyedCenter = target.position.clone();
 
     this.particles.spawnDiskShatter(
-      target.position.clone(),
+      destroyedCenter,
       target.radius,
       impactPoint,
       impactVelocity,
       target.palette.shardColors,
-      isBullseye
+      isBullseye || isResonator
     );
     this.targets.destroyTarget(target);
 
@@ -775,13 +863,6 @@ export class SlingshotGame {
     }
     projectile.hasHitTarget = true;
     projectile.missResolved = true;
-    if (projectile.ghostSamplingActive) {
-      projectile.ghostSamples.push(impactPoint.clone());
-      projectile.ghostSamplingActive = false;
-      if (projectile.id === this.latestShotId) {
-        this.slingshot.setGhostArc(projectile.ghostSamples);
-      }
-    }
 
     this.lastScoredShotId = Math.max(this.lastScoredShotId, projectile.id);
     this.streak += 1;
@@ -790,33 +871,76 @@ export class SlingshotGame {
     if (tier === 'deadcenter') this.stageDeadCenters += 1;
 
     const mult = this.getStreakMultiplier(this.streak);
-    const earned = Math.round((target.points + ringBonus) * mult);
+    const marksmanMult = this.showTrajectoryGuide ? 1.0 : 1.25;
+    const earned = Math.round((target.points + ringBonus) * mult * marksmanMult);
     this.stageScore += earned;
     this.totalScore += earned;
 
-    this.audio.playShatter(tier, this.streak);
-
-    // Sensory juice: 35ms hitstop + subtle FOV punch on Dead Center hits
-    if (tier === 'deadcenter') {
+    if (isResonator) {
+      this.focusSlowMoTimer = 1.35;
       this.hitstopTimer = 0.035;
-      this.fovPunch = 0.85;
-      this.spawnFloatingCallout(
-        impactPoint,
-        `DEAD CENTER! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
-        'deadcenter'
-      );
-    } else if (tier === 'bullseye') {
-      this.spawnFloatingCallout(
-        impactPoint,
-        `BULLSEYE! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
-        'bullseye'
-      );
+      this.fovPunch = 1.0;
+      this.audio.playResonatorBlast();
+      this.particles.spawnShockwave(destroyedCenter, 4.6, 0x34d399);
+
+      // Emerald chain blast: shatters/cracks nearby required targets within 4.4 m!
+      const nearby = this.targets.getTargetsWithinRadius(destroyedCenter, 4.4, target.id);
+      let chainBonus = 0;
+      for (const other of nearby) {
+        if (other.destroyed) continue;
+        if (other.hp > 1 && this.targets.crackArmor(other)) {
+          this.particles.spawnArmorCrack(other.position.clone(), other.radius);
+          chainBonus += 75;
+        } else {
+          const outVel = other.position.clone().sub(destroyedCenter).normalize().multiplyScalar(14);
+          this.particles.spawnDiskShatter(
+            other.position.clone(),
+            other.radius,
+            other.position.clone(),
+            outVel,
+            other.palette.shardColors,
+            true
+          );
+          this.targets.destroyTarget(other);
+          chainBonus += Math.round(other.points * mult * marksmanMult);
+        }
+      }
+      if (chainBonus > 0) {
+        this.stageScore += chainBonus;
+        this.totalScore += chainBonus;
+        this.spawnFloatingCallout(
+          impactPoint,
+          `CHAIN BLAST! +${earned + chainBonus}`,
+          'resonator'
+        );
+      } else {
+        this.spawnFloatingCallout(impactPoint, `FOCUS SLOW-MO! +${earned}`, 'resonator');
+      }
     } else {
-      this.spawnFloatingCallout(
-        impactPoint,
-        `+${earned}${mult > 1 ? ` · ${mult}×` : ''}`,
-        'solid'
-      );
+      this.audio.playShatter(tier, this.streak);
+
+      // Sensory juice: 35ms hitstop + subtle FOV punch on Dead Center hits
+      if (tier === 'deadcenter') {
+        this.hitstopTimer = 0.035;
+        this.fovPunch = 0.85;
+        this.spawnFloatingCallout(
+          impactPoint,
+          `DEAD CENTER! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
+          'deadcenter'
+        );
+      } else if (tier === 'bullseye') {
+        this.spawnFloatingCallout(
+          impactPoint,
+          `BULLSEYE! +${earned}${mult > 1 ? ` (${mult}×)` : ''}`,
+          'bullseye'
+        );
+      } else {
+        this.spawnFloatingCallout(
+          impactPoint,
+          `+${earned}${mult > 1 ? ` · ${mult}×` : ''}`,
+          'solid'
+        );
+      }
     }
 
     this.updateStatsHud();
@@ -874,6 +998,13 @@ export class SlingshotGame {
     this.stageName = BOSS_STAGE_META.name;
     this.stageParShots = BOSS_STAGE_META.parShots;
     this.stageParBullseyes = 0;
+    this.stageGuideFraction = BOSS_STAGE_META.guideFraction;
+    this.stageShowImpactMarker = BOSS_STAGE_META.showImpactMarker;
+    this.focusSlowMoTimer = 0;
+    this.wind.setConfig(BOSS_STAGE_META.wind);
+    const bossWind = this.wind.getSample();
+    this.backdrop.setWind(bossWind.x, bossWind.z);
+    this.updateWindHud(bossWind);
     this.stageScore = 0;
     this.stageShots = 0;
     this.stageHits = 0;
@@ -937,6 +1068,7 @@ export class SlingshotGame {
     if (activeTargets.length === 0) return;
 
     for (const proj of this.projectiles) {
+      if (proj.deflectedByShield) continue;
       const curr = proj.body.translation();
       const currPos = new THREE.Vector3(curr.x, curr.y, curr.z);
       const dz = currPos.z - proj.prevPos.z;
@@ -964,9 +1096,9 @@ export class SlingshotGame {
           continue;
         }
 
-        // Near-miss rim-graze feedback ("SO CLOSE!" / "GRAZE!") for cerebellar error learning
+        // Near-miss rim-graze feedback ("SO CLOSE!" / "GRAZE!") on non-hazard targets
         const grazeRadius = hitRadius + 0.55;
-        if (dist <= grazeRadius && !proj.grazedTargetIds.has(target.id)) {
+        if (target.kind !== 'hazard' && dist <= grazeRadius && !proj.grazedTargetIds.has(target.id)) {
           proj.grazedTargetIds.add(target.id);
           const isRazorClose = dist <= hitRadius + 0.22;
           const nx = dist > 0.001 ? dx / dist : 1;
@@ -997,13 +1129,54 @@ export class SlingshotGame {
   }
 
   private stepPhysics(dt: number): void {
-    this.targets.update(dt);
+    const targetDt = this.focusSlowMoTimer > 0 ? dt * 0.42 : dt;
+    this.targets.update(targetDt);
+
+    // Apply live diegetic wind acceleration to airborne projectiles
+    const windSample = this.wind.getSample();
+    if (windSample.speed > 0.05) {
+      for (const proj of this.projectiles) {
+        const pos = proj.body.translation();
+        if (pos.y > 0.3 && !proj.hasHitTarget && !proj.deflectedByShield) {
+          const v = proj.body.linvel();
+          proj.body.setLinvel(
+            { x: v.x + windSample.x * dt, y: v.y, z: v.z + windSample.z * dt },
+            true
+          );
+        }
+      }
+    }
+
     this.world.timestep = dt;
     this.world.step(this.eventQueue);
 
-    // Process Rapier collision events between projectiles and circular disk targets
+    // Process Rapier collision events between projectiles, circular disk targets, and iron shields
     this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
       if (!started) return;
+
+      // Shield baffle deflection check
+      if (this.targets.isShieldCollider(handle1)) {
+        const p2 = this.projectileByCollider.get(handle2);
+        if (p2 && !p2.deflectedByShield) {
+          p2.deflectedByShield = true;
+          const pos = this.targets.getShieldPosition(handle1) ?? p2.mesh.position.clone();
+          this.audio.playShieldDeflect();
+          this.particles.spawnRimGraze(pos, new THREE.Vector3(0, 0.5, 1).normalize(), true);
+          this.spawnFloatingCallout(pos, 'BLOCKED!', 'armor');
+        }
+        return;
+      }
+      if (this.targets.isShieldCollider(handle2)) {
+        const p1 = this.projectileByCollider.get(handle1);
+        if (p1 && !p1.deflectedByShield) {
+          p1.deflectedByShield = true;
+          const pos = this.targets.getShieldPosition(handle2) ?? p1.mesh.position.clone();
+          this.audio.playShieldDeflect();
+          this.particles.spawnRimGraze(pos, new THREE.Vector3(0, 0.5, 1).normalize(), true);
+          this.spawnFloatingCallout(pos, 'BLOCKED!', 'armor');
+        }
+        return;
+      }
 
       const t1 = this.targets.getByColliderHandle(handle1);
       const p2 = this.projectileByCollider.get(handle2);
@@ -1104,6 +1277,8 @@ export class SlingshotGame {
 
       const inBoss = this.boss !== null;
       const activeRadius = inBoss ? BOSS_PHYSICS_CONFIG.projectileRadius : PROJECTILE_RADIUS;
+      const effGuideFraction = this.dynamicGuideWeaning ? this.stageGuideFraction : 1.0;
+      const effImpactMarker = this.dynamicGuideWeaning ? this.stageShowImpactMarker : true;
       this.slingshot.updateTrajectory(
         this.showTrajectoryGuide,
         pouchPos,
@@ -1112,7 +1287,9 @@ export class SlingshotGame {
         this.chargeFraction,
         this.targets.getPreviewColliders(),
         activeRadius,
-        inBoss ? (a, b, r) => this.boss!.findSegmentHit(a, b, r) : undefined
+        inBoss ? (a, b, r) => this.boss!.findSegmentHit(a, b, r) : undefined,
+        effGuideFraction,
+        effImpactMarker
       );
       this.updateChargeHud();
       return;
@@ -1232,6 +1409,14 @@ export class SlingshotGame {
     this.stageName = def.name;
     this.stageParShots = def.parShots;
     this.stageParBullseyes = def.parBullseyes;
+    this.stageGuideFraction = def.guideFraction;
+    this.stageShowImpactMarker = def.showImpactMarker;
+    this.focusSlowMoTimer = 0;
+
+    this.wind.setConfig(def.wind);
+    const windSample = this.wind.getSample();
+    this.backdrop.setWind(windSample.x, windSample.z);
+    this.updateWindHud(windSample);
 
     this.updateStatsHud();
     this.updateChargeHud();
@@ -1247,6 +1432,15 @@ export class SlingshotGame {
       const rawDt = Math.max(0, (now - this.lastTimestamp) / 1000);
       const frameDt = Math.min(0.05, rawDt);
       this.lastTimestamp = now;
+
+      if (this.focusSlowMoTimer > 0) {
+        this.focusSlowMoTimer = Math.max(0, this.focusSlowMoTimer - frameDt);
+      }
+
+      const windSample = this.wind.update(frameDt);
+      this.backdrop.setWind(windSample.x, windSample.z);
+      this.particles.updateWindStreaks(frameDt, windSample.x, windSample.z);
+      this.updateWindHud(windSample);
 
       this.settingsUI.updateFps(rawDt);
       this.backdrop.update(frameDt);

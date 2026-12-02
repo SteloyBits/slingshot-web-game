@@ -23,14 +23,22 @@ interface TrailPuff {
   initialRadius: number;
 }
 
+interface WindStreak {
+  mesh: THREE.Mesh;
+  speedMult: number;
+}
+
 export class ShatterParticleSystem {
   private readonly group = new THREE.Group();
   private readonly shards: ShardParticle[] = [];
   private readonly rings: ShockwaveRing[] = [];
   private readonly trailPuffs: TrailPuff[] = [];
+  private readonly windStreaks: WindStreak[] = [];
   private readonly shardGeometries: THREE.BufferGeometry[];
   private readonly ringGeometry: THREE.RingGeometry;
   private readonly trailGeometry: THREE.SphereGeometry;
+  private readonly windStreakGeo: THREE.BoxGeometry;
+  private readonly windStreakMat: THREE.MeshBasicMaterial;
   private readonly gravity = -16.5;
 
   constructor(scene: THREE.Scene) {
@@ -43,7 +51,124 @@ export class ShatterParticleSystem {
     ];
     this.ringGeometry = new THREE.RingGeometry(0.75, 1.0, 32);
     this.trailGeometry = new THREE.SphereGeometry(1, 8, 8);
+    this.windStreakGeo = new THREE.BoxGeometry(1.1, 0.035, 0.035);
+    this.windStreakMat = new THREE.MeshBasicMaterial({
+      color: 0xfef9c3,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+
+    // Ambient diegetic wind streaks across the range corridor
+    for (let i = 0; i < 24; i++) {
+      const streak = new THREE.Mesh(this.windStreakGeo, this.windStreakMat);
+      streak.position.set(
+        (Math.random() - 0.5) * 26,
+        1.5 + Math.random() * 9.5,
+        -10 - Math.random() * 34
+      );
+      streak.visible = false;
+      this.group.add(streak);
+      this.windStreaks.push({
+        mesh: streak,
+        speedMult: 0.75 + Math.random() * 0.65,
+      });
+    }
+
     scene.add(this.group);
+  }
+
+  public updateWindStreaks(dt: number, windX: number, windZ: number): void {
+    const mag = Math.hypot(windX, windZ);
+    const active = mag > 0.35;
+    if (!active) {
+      for (const s of this.windStreaks) s.mesh.visible = false;
+      return;
+    }
+
+    const yaw = Math.atan2(-windZ, windX);
+    const lenScale = THREE.MathUtils.clamp(0.7 + mag * 0.32, 0.7, 2.4);
+    this.windStreakMat.opacity = THREE.MathUtils.clamp((mag - 0.35) * 0.11, 0.08, 0.34);
+
+    for (const s of this.windStreaks) {
+      s.mesh.visible = true;
+      s.mesh.rotation.y = yaw;
+      s.mesh.scale.set(lenScale, 1, 1);
+      s.mesh.position.x += windX * 2.8 * s.speedMult * dt;
+      s.mesh.position.z += windZ * 2.8 * s.speedMult * dt;
+
+      if (s.mesh.position.x > 14) s.mesh.position.x = -14;
+      if (s.mesh.position.x < -14) s.mesh.position.x = 14;
+      if (s.mesh.position.z > -6) s.mesh.position.z = -46;
+      if (s.mesh.position.z < -46) s.mesh.position.z = -6;
+    }
+  }
+
+  public spawnShockwave(center: THREE.Vector3, maxScale: number, colorHex: number): void {
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(this.ringGeometry, ringMat);
+    ringMesh.position.copy(center);
+    ringMesh.scale.setScalar(0.5);
+    this.group.add(ringMesh);
+    this.rings.push({
+      mesh: ringMesh,
+      age: 0,
+      lifetime: 0.45,
+      maxScale,
+    });
+  }
+
+  public spawnArmorCrack(center: THREE.Vector3, radius: number): void {
+    const colors = [0x94a3b8, 0x475569, 0xfef08a, 0xf97316];
+    for (let i = 0; i < 26; i++) {
+      const geo = this.shardGeometries[i % this.shardGeometries.length];
+      const col = colors[i % colors.length];
+      const mat = new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.3,
+        metalness: 0.78,
+        emissive: i % 3 === 0 ? 0xf59e0b : 0x000000,
+        emissiveIntensity: i % 3 === 0 ? 0.65 : 0,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const angle = (i / 26) * Math.PI * 2 + Math.random() * 0.2;
+      mesh.position.set(
+        center.x + Math.cos(angle) * radius * 0.85,
+        center.y + Math.sin(angle) * radius * 0.85,
+        center.z + 0.14
+      );
+      const s = 0.45 + Math.random() * 0.45;
+      const initialScale = new THREE.Vector3(s, s, s * 0.6);
+      mesh.scale.copy(initialScale);
+
+      const speed = 4.5 + Math.random() * 6.5;
+      this.group.add(mesh);
+      this.shards.push({
+        mesh,
+        velocity: new THREE.Vector3(
+          Math.cos(angle) * speed,
+          Math.sin(angle) * speed + 2.4,
+          1.5 + Math.random() * 2.5
+        ),
+        angularVelocity: new THREE.Vector3(
+          (Math.random() - 0.5) * 18,
+          (Math.random() - 0.5) * 18,
+          (Math.random() - 0.5) * 18
+        ),
+        age: 0,
+        lifetime: 0.75 + Math.random() * 0.45,
+        initialScale,
+      });
+    }
+    this.spawnShockwave(center, radius * 1.9, 0x94a3b8);
   }
 
   public spawnTrailPuff(position: THREE.Vector3, isBoss: boolean): void {

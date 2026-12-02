@@ -407,6 +407,23 @@
   letter-spacing: 0.08em;
 }
 
+.floating-callout--armor {
+  color: #fdba74;
+  font-size: 16px;
+}
+
+.floating-callout--resonator {
+  color: #6ee7b7;
+  font-size: 19px;
+  text-shadow: 0 0 14px rgba(16, 185, 129, 0.75), 0 2px 8px rgba(0, 0, 0, 0.7);
+}
+
+.floating-callout--hazard {
+  color: #fca5a5;
+  font-size: 17px;
+  text-shadow: 0 0 12px rgba(220, 38, 38, 0.75), 0 2px 8px rgba(0, 0, 0, 0.75);
+}
+
 @keyframes calloutRise {
   0% {
     opacity: 0;

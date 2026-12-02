@@ -4,6 +4,7 @@ import { createRangeGroundTexture, createWoodTexture } from './textures';
 
 export interface ArenaBackdropHandle {
   group: THREE.Group;
+  setWind(windX: number, windZ?: number): void;
   update(dt: number): void;
   dispose(): void;
 }
@@ -18,12 +19,14 @@ interface CloudInstance {
 }
 
 interface PennantInstance {
+  mesh: THREE.Mesh;
   geometry: THREE.BufferGeometry;
   basePositions: Float32Array;
   uCoords: Float32Array;
   phase: number;
   speed: number;
   amplitude: number;
+  currentYaw: number;
 }
 
 interface LanternPulse {
@@ -966,12 +969,14 @@ export function buildArenaBackdrop(
     tower.add(pennantMesh);
 
     pennants.push({
+      mesh: pennantMesh,
       geometry: pennantData.geometry,
       basePositions: pennantData.basePositions,
       uCoords: pennantData.uCoords,
       phase: idx * 0.92,
       speed: 4.1 + (idx % 3) * 0.45,
       amplitude: 0.22 + (idx % 2) * 0.05,
+      currentYaw: 0.22,
     });
 
     group.add(tower);
@@ -1083,12 +1088,14 @@ export function buildArenaBackdrop(
     backstopGroup.add(cFlag);
 
     pennants.push({
+      mesh: cFlag,
       geometry: pData.geometry,
       basePositions: pData.basePositions,
       uCoords: pData.uCoords,
       phase: 3.1 + bIdx * 1.4,
       speed: 3.7 + bIdx * 0.4,
       amplitude: 0.28,
+      currentYaw: 0.18,
     });
   }
 
@@ -1344,36 +1351,62 @@ export function buildArenaBackdrop(
   scene.add(group);
 
   // =========================================================================
-  // 9. ANIMATION & CLEAN DISPOSAL
+  // 9. ANIMATION, DIEGETIC WIND & CLEAN DISPOSAL
   // =========================================================================
   let elapsed = 0;
   let disposed = false;
+  let windX = 0;
+  let windZ = 0;
+
+  const setWind = (wx: number, wz = 0): void => {
+    windX = wx;
+    windZ = wz;
+  };
 
   const update = (dt: number): void => {
     if (disposed) return;
     elapsed += dt;
 
-    // Drift 3D clouds smoothly across the golden-hour sky
+    const windMag = Math.hypot(windX, windZ);
+    const hasWind = windMag > 0.18;
+    const targetYaw = hasWind ? Math.atan2(-windZ, windX) : 0.2;
+    const flutterSpeedMult = hasWind ? 1.0 + Math.min(2.2, windMag * 0.42) : 0.58;
+    const flutterAmpMult = hasWind ? 0.85 + Math.min(1.25, windMag * 0.24) : 0.45;
+    const droop = hasWind ? 0 : -0.22;
+
+    // Drift 3D clouds smoothly across the golden-hour sky, biased by live crosswind
+    const cloudWindBias = hasWind ? windX * 0.32 : 0;
     for (const cloud of clouds) {
-      cloud.group.position.x += cloud.speed * dt;
+      cloud.group.position.x += (cloud.speed + cloudWindBias) * dt;
       if (cloud.group.position.x > cloud.wrapHalfWidth) {
         cloud.group.position.x = -cloud.wrapHalfWidth;
+      } else if (cloud.group.position.x < -cloud.wrapHalfWidth) {
+        cloud.group.position.x = cloud.wrapHalfWidth;
       }
       cloud.group.position.y =
         cloud.baseY + Math.sin(elapsed * 0.55 + cloud.bobPhase) * cloud.bobAmp;
     }
 
-    // Ripple fluttering range pennants gently in the breeze
+    // Ripple fluttering range pennants aligned with live wind direction & strength
     for (const flag of pennants) {
+      // Shortest-angle lerp toward wind heading
+      let diff = targetYaw - flag.currentYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      flag.currentYaw += diff * Math.min(1, dt * 4.5);
+      flag.mesh.rotation.y = flag.currentYaw;
+
       const posAttr = flag.geometry.attributes.position as THREE.BufferAttribute;
       const base = flag.basePositions;
       const uCoords = flag.uCoords;
+      const effSpeed = flag.speed * flutterSpeedMult;
+      const effAmp = flag.amplitude * flutterAmpMult;
 
       for (let i = 0; i < posAttr.count; i++) {
         const u = uCoords[i];
         const env = u * Math.sqrt(u);
-        const wave = Math.sin(elapsed * flag.speed - u * 5.2 + flag.phase);
-        const flutter = Math.cos(elapsed * (flag.speed * 1.7) - u * 8.5 + flag.phase) * 0.25;
+        const wave = Math.sin(elapsed * effSpeed - u * 5.2 + flag.phase);
+        const flutter = Math.cos(elapsed * (effSpeed * 1.7) - u * 8.5 + flag.phase) * 0.25;
         const bx = base[i * 3];
         const by = base[i * 3 + 1];
         const bz = base[i * 3 + 2];
@@ -1381,8 +1414,8 @@ export function buildArenaBackdrop(
         posAttr.setXYZ(
           i,
           bx,
-          by + (wave * 0.14 + flutter * 0.08) * env,
-          bz + (wave + flutter) * flag.amplitude * env
+          by + (wave * 0.14 + flutter * 0.08 + droop) * env,
+          bz + (wave + flutter) * effAmp * env
         );
       }
       posAttr.needsUpdate = true;
@@ -1420,5 +1453,5 @@ export function buildArenaBackdrop(
     textures.clear();
   };
 
-  return { group, update, dispose };
+  return { group, setWind, update, dispose };
 }

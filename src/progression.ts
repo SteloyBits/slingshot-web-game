@@ -60,15 +60,15 @@ export interface StageFlowCallbacks {
 }
 
 const PROFILE_STORAGE_KEY = 'slingshot-3d:profile:v1';
-const TOTAL_STAGES = TOTAL_LEVELS + 1; // Levels 1-3 + Boss Stage 4
+const TOTAL_STAGES = TOTAL_LEVELS + 1; // Levels 1-6 + Boss Stage 7
 const MAX_TOTAL_STARS = TOTAL_STAGES * 3;
 
 const RANK_TIERS: ReadonlyArray<{ minStars: number; title: string }> = [
   { minStars: 0, title: 'Novice' },
-  { minStars: 3, title: 'Marksman' },
-  { minStars: 6, title: 'Sharpshooter' },
-  { minStars: 9, title: 'Deadeye' },
-  { minStars: 12, title: 'Grandmaster' },
+  { minStars: 4, title: 'Marksman' },
+  { minStars: 9, title: 'Sharpshooter' },
+  { minStars: 14, title: 'Deadeye' },
+  { minStars: 19, title: 'Grandmaster' },
 ];
 
 function createEmptyStageRecord(): StageRecord {
