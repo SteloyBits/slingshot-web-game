@@ -325,9 +325,19 @@ export class SlingshotGame {
       getProfile: () => this.progression.getProfile(),
       getRank: () => this.progression.getRank(),
       onCloudProfileLoaded: (cloudProfile) => {
+        const prevFrontier = this.progression.getCurrentFrontierStage();
         this.progression.mergeCloudProfile(cloudProfile);
         this.slingshot.applyRankTheme(this.progression.getRank().title);
         this.updateStagesButtonLabel();
+        const newFrontier = this.progression.getCurrentFrontierStage();
+        if (
+          !this.isEndlessMode &&
+          this.stageShots === 0 &&
+          !this.isAiming &&
+          (newFrontier !== prevFrontier || !this.progression.isStageUnlocked(this.level))
+        ) {
+          this.loadStage(newFrontier, true);
+        }
       },
       onModalStateChange: (open) => {
         if (open && this.isAiming) {
@@ -344,8 +354,9 @@ export class SlingshotGame {
     this.bindEvents();
     void this.playerSession.init();
 
-    // Respect `?boss` (unless explicitly `?boss=false`) or `?endless` on initial load
+    // Respect `?stage=N`, `?boss`, or `?endless` ONLY if sequentially unlocked; otherwise start on active frontier stage
     const params = new URLSearchParams(window.location.search);
+    const stageParam = params.get('stage');
     const bossParam = params.get('boss');
     const endlessParam = params.get('endless');
     const startInEndless =
@@ -355,8 +366,12 @@ export class SlingshotGame {
 
     if (startInEndless) {
       this.startEndlessMode();
+    } else if (startInBoss) {
+      this.loadStage(FINAL_BOSS_STAGE_NUMBER, true);
+    } else if (stageParam !== null && /^\d+$/.test(stageParam.trim())) {
+      this.loadStage(Number.parseInt(stageParam.trim(), 10), true);
     } else {
-      this.loadStage(startInBoss ? FINAL_BOSS_STAGE_NUMBER : 1, true);
+      this.loadStage(this.progression.getCurrentFrontierStage(), true);
     }
   }
 
@@ -1567,6 +1582,16 @@ export class SlingshotGame {
   }
 
   public startEndlessMode(): void {
+    if (!this.progression.isEndlessUnlocked()) {
+      const allowed = this.progression.getHighestUnlockedStage();
+      this.loadStage(allowed, true);
+      this.showBanner(
+        `🔒 Endless Mode locked — clear all ${TOTAL_CAMPAIGN_STAGES} stages in order first!`,
+        2400
+      );
+      return;
+    }
+
     if (this.summaryDelayTimer !== null) {
       window.clearTimeout(this.summaryDelayTimer);
       this.summaryDelayTimer = null;
@@ -1632,6 +1657,18 @@ export class SlingshotGame {
   }
 
   public loadStage(stageNumber: number, resetSessionScore = false): void {
+    const safeNum = Number.isFinite(stageNumber) ? Math.floor(stageNumber) : 1;
+    const requested = THREE.MathUtils.clamp(safeNum, 1, TOTAL_CAMPAIGN_STAGES);
+    if (!this.progression.isStageUnlocked(requested)) {
+      const allowed = this.progression.getHighestUnlockedStage();
+      this.loadStage(allowed, resetSessionScore);
+      this.showBanner(
+        `🔒 Stage ${requested} locked — complete Stage ${allowed} first!`,
+        2300
+      );
+      return;
+    }
+
     if (this.summaryDelayTimer !== null) {
       window.clearTimeout(this.summaryDelayTimer);
       this.summaryDelayTimer = null;

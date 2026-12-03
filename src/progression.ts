@@ -109,6 +109,28 @@ function sanitizeNumber(val: unknown, fallback: number, min = 0): number {
   return Math.max(min, val);
 }
 
+function enforceSequentialStages(stages: Record<number, StageRecord>): void {
+  let priorAllCleared = true;
+  for (let i = 1; i <= TOTAL_STAGES; i++) {
+    const rec = stages[i] ?? createEmptyStageRecord();
+    if (!priorAllCleared) {
+      stages[i] = createEmptyStageRecord();
+      continue;
+    }
+    if (!rec.cleared) {
+      // Ensure an uncleared stage cannot retain stray stars or clear counts
+      stages[i] = createEmptyStageRecord();
+      priorAllCleared = false;
+    } else {
+      stages[i] = {
+        ...rec,
+        stars: Math.max(1, Math.min(3, rec.stars || 1)),
+        clearCount: Math.max(1, rec.clearCount || 1),
+      };
+    }
+  }
+}
+
 function loadProfile(): PlayerProfile {
   const base = createDefaultProfile();
   try {
@@ -149,6 +171,11 @@ function loadProfile(): PlayerProfile {
           clearCount: Math.floor(sanitizeNumber(sr.clearCount, 0)),
         };
       }
+    }
+    enforceSequentialStages(base.stages);
+    if (!base.stages[TOTAL_STAGES]?.cleared) {
+      base.bestEndlessWave = 0;
+      base.bestEndlessScore = 0;
     }
   } catch {
     return base;
@@ -341,6 +368,42 @@ export class ProgressionManager {
     return this.profile.stages[stageNumber] ?? createEmptyStageRecord();
   }
 
+  /** Highest campaign stage unlocked (Stage 1 initially; Stage N requires Stages 1..N-1 cleared). */
+  public getHighestUnlockedStage(): number {
+    let unlocked = 1;
+    for (let i = 1; i < TOTAL_STAGES; i++) {
+      if (this.getStageRecord(i).cleared) {
+        unlocked = i + 1;
+      } else {
+        break;
+      }
+    }
+    return unlocked;
+  }
+
+  /** Active frontier stage to drop returning players onto (first uncleared stage, or Stage 1 if campaign complete). */
+  public getCurrentFrontierStage(): number {
+    for (let i = 1; i <= TOTAL_STAGES; i++) {
+      if (!this.getStageRecord(i).cleared) {
+        return i;
+      }
+    }
+    return 1;
+  }
+
+  /** True iff stageNumber is within 1..TOTAL_STAGES and every prior stage has been cleared. */
+  public isStageUnlocked(stageNumber: number): boolean {
+    if (!Number.isInteger(stageNumber) || stageNumber < 1 || stageNumber > TOTAL_STAGES) {
+      return false;
+    }
+    return stageNumber <= this.getHighestUnlockedStage();
+  }
+
+  /** Endless Mastery Mode unlocks only after all 10 campaign stages have been cleared in order. */
+  public isEndlessUnlocked(): boolean {
+    return this.isStageUnlocked(TOTAL_STAGES) && this.getStageRecord(TOTAL_STAGES).cleared;
+  }
+
   /** Safely merges a cloud-stored save_state JSONB profile with local progress, preserving best records. */
   public mergeCloudProfile(rawCloud: unknown): void {
     if (typeof rawCloud !== 'object' || rawCloud === null) return;
@@ -408,6 +471,12 @@ export class ProgressionManager {
       }
     }
 
+    enforceSequentialStages(this.profile.stages);
+    if (!this.isEndlessUnlocked()) {
+      this.profile.bestEndlessWave = 0;
+      this.profile.bestEndlessScore = 0;
+    }
+
     saveProfile(this.profile);
   }
 
@@ -436,21 +505,24 @@ export class ProgressionManager {
   public recordStageClear(run: StageRunResult): StageEvaluation {
     const { stars, accuracyPct, nudgeText } = evaluateRun(run);
     const prev = this.profile.stages[run.stageNumber] ?? createEmptyStageRecord();
+    const canUnlock = this.isStageUnlocked(run.stageNumber);
 
     const isNewBestScore = run.score > prev.bestScore;
     const isNewFewestShots = prev.fewestShots === null || run.shotsTaken < prev.fewestShots;
     const isNewStarRecord = stars > prev.stars;
 
-    this.profile.stages[run.stageNumber] = {
-      cleared: true,
-      stars: Math.max(prev.stars, stars),
-      bestScore: Math.max(prev.bestScore, run.score),
-      fewestShots:
-        prev.fewestShots === null ? run.shotsTaken : Math.min(prev.fewestShots, run.shotsTaken),
-      bestAccuracy: Math.max(prev.bestAccuracy, accuracyPct),
-      bestBullseyes: Math.max(prev.bestBullseyes, run.bullseyes),
-      clearCount: prev.clearCount + 1,
-    };
+    if (canUnlock) {
+      this.profile.stages[run.stageNumber] = {
+        cleared: true,
+        stars: Math.max(prev.stars, stars),
+        bestScore: Math.max(prev.bestScore, run.score),
+        fewestShots:
+          prev.fewestShots === null ? run.shotsTaken : Math.min(prev.fewestShots, run.shotsTaken),
+        bestAccuracy: Math.max(prev.bestAccuracy, accuracyPct),
+        bestBullseyes: Math.max(prev.bestBullseyes, run.bullseyes),
+        clearCount: prev.clearCount + 1,
+      };
+    }
 
     this.profile.totalShots += run.shotsTaken;
     this.profile.totalHits += run.hits;
@@ -591,13 +663,18 @@ export class ProgressionManager {
     this.activeView = 'stages';
     this.modalEl.textContent = '';
 
+    const highestUnlocked = this.getHighestUnlockedStage();
+    const endlessUnlocked = this.isEndlessUnlocked();
+
     const topBar = document.createElement('div');
     topBar.className = 'prog-top-bar';
 
     const titleWrap = document.createElement('div');
     const eyebrow = document.createElement('div');
     eyebrow.className = 'prog-eyebrow';
-    eyebrow.textContent = '10-STAGE CAMPAIGN & ENDLESS MODE';
+    eyebrow.textContent = endlessUnlocked
+      ? 'CAMPAIGN COMPLETE · ALL STAGES UNLOCKED'
+      : `STAGE ${highestUnlocked} OF ${TOTAL_STAGES} UNLOCKED`;
     const title = document.createElement('h2');
     title.className = 'prog-title';
     title.textContent = 'Range Mastery';
@@ -618,18 +695,22 @@ export class ProgressionManager {
     const rank = this.getRank();
     const rankBox = this.createRankBar(rank);
 
-    // Featured Endless Mastery Mode card
+    // Endless Mastery Mode card (locked until all 10 campaign stages are cleared in order)
     const endlessCard = document.createElement('button');
     endlessCard.type = 'button';
-    endlessCard.className = `prog-stage-card is-endless${this.isCurrentlyEndless ? ' is-current' : ''}`;
+    endlessCard.className = `prog-stage-card is-endless${this.isCurrentlyEndless && endlessUnlocked ? ' is-current' : ''}${!endlessUnlocked ? ' is-locked' : ''}`;
+    endlessCard.disabled = !endlessUnlocked;
+    endlessCard.setAttribute('aria-disabled', String(!endlessUnlocked));
 
     const eLeft = document.createElement('div');
     eLeft.className = 'prog-stage-info';
     const eLabel = document.createElement('div');
     eLabel.className = 'prog-stage-label prog-stage-label--endless';
-    eLabel.textContent = this.isCurrentlyEndless
-      ? 'ENDLESS MASTERY · PLAYING'
-      : 'ENDLESS MASTERY MODE';
+    eLabel.textContent = !endlessUnlocked
+      ? 'ENDLESS MASTERY · LOCKED'
+      : this.isCurrentlyEndless
+        ? 'ENDLESS MASTERY · PLAYING'
+        : 'ENDLESS MASTERY MODE';
     const eName = document.createElement('div');
     eName.className = 'prog-stage-name';
     eName.textContent = 'Procedural Infinite Range';
@@ -640,30 +721,44 @@ export class ProgressionManager {
 
     const eRight = document.createElement('div');
     eRight.className = 'prog-stage-meta';
-    const eBestWave = document.createElement('div');
-    eBestWave.className = 'prog-endless-badge';
-    eBestWave.textContent =
-      this.profile.bestEndlessWave > 0 ? `Wave ${this.profile.bestEndlessWave}` : 'Play ∞';
-    const eBestScore = document.createElement('div');
-    eBestScore.className = 'prog-stage-best';
-    eBestScore.textContent =
-      this.profile.bestEndlessScore > 0 ? `Best ${this.profile.bestEndlessScore}` : 'Infinite shots';
-    eRight.append(eBestWave, eBestScore);
+    if (endlessUnlocked) {
+      const eBestWave = document.createElement('div');
+      eBestWave.className = 'prog-endless-badge';
+      eBestWave.textContent =
+        this.profile.bestEndlessWave > 0 ? `Wave ${this.profile.bestEndlessWave}` : 'Play ∞';
+      const eBestScore = document.createElement('div');
+      eBestScore.className = 'prog-stage-best';
+      eBestScore.textContent =
+        this.profile.bestEndlessScore > 0
+          ? `Best ${this.profile.bestEndlessScore}`
+          : 'Infinite shots';
+      eRight.append(eBestWave, eBestScore);
+    } else {
+      const lockBadge = document.createElement('div');
+      lockBadge.className = 'prog-lock-badge';
+      lockBadge.textContent = '🔒 LOCKED';
+      const lockReq = document.createElement('div');
+      lockReq.className = 'prog-stage-best';
+      lockReq.textContent = `Clear Stage ${TOTAL_STAGES} first`;
+      eRight.append(lockBadge, lockReq);
+    }
     endlessCard.append(eLeft, eRight);
 
     endlessCard.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!endlessUnlocked) return;
       this.close();
       this.callbacks.onStartEndless();
     });
 
-    // All 10 Campaign stages
+    // All 10 Campaign stages (sequentially unlocked)
     const list = document.createElement('div');
     list.className = 'prog-stage-list';
 
     for (const stage of CAMPAIGN_STAGES) {
       const rec = this.getStageRecord(stage.level);
       const isBoss = stage.stageType === 'boss';
+      const isUnlocked = this.isStageUnlocked(stage.level);
       list.appendChild(
         this.createStageCard({
           stageNumber: stage.level,
@@ -674,7 +769,8 @@ export class ProgressionManager {
             : `Par ${stage.parShots} · ${stage.parBullseyes} bullseye${stage.parBullseyes === 1 ? '' : 's'} · Guide ${Math.round(stage.guideFraction * 100)}%`,
           record: rec,
           isBoss,
-          isCurrent: !this.isCurrentlyEndless && stage.level === this.activeStageNumber,
+          isUnlocked,
+          isCurrent: isUnlocked && !this.isCurrentlyEndless && stage.level === this.activeStageNumber,
         })
       );
     }
@@ -687,7 +783,11 @@ export class ProgressionManager {
         : 0;
     lifetime.textContent = `Career: ${this.profile.totalBullseyes} Bullseyes · Best Streak ${this.profile.longestStreak}× · ${overallAcc}% Hit Rate`;
 
-    this.modalEl.append(topBar, rankBox, endlessCard, list, lifetime);
+    if (endlessUnlocked) {
+      this.modalEl.append(topBar, rankBox, endlessCard, list, lifetime);
+    } else {
+      this.modalEl.append(topBar, rankBox, list, endlessCard, lifetime);
+    }
     this.openBackdrop();
   }
 
@@ -698,18 +798,25 @@ export class ProgressionManager {
     subtitle: string;
     record: StageRecord;
     isBoss: boolean;
+    isUnlocked: boolean;
     isCurrent: boolean;
   }): HTMLButtonElement {
     const card = document.createElement('button');
     card.type = 'button';
-    card.className = `prog-stage-card${opts.isBoss ? ' is-boss' : ''}${opts.isCurrent ? ' is-current' : ''}`;
+    card.className = `prog-stage-card${opts.isBoss ? ' is-boss' : ''}${opts.isCurrent ? ' is-current' : ''}${!opts.isUnlocked ? ' is-locked' : ''}`;
+    card.disabled = !opts.isUnlocked;
+    card.setAttribute('aria-disabled', String(!opts.isUnlocked));
 
     const left = document.createElement('div');
     left.className = 'prog-stage-info';
 
     const labelRow = document.createElement('div');
     labelRow.className = 'prog-stage-label';
-    labelRow.textContent = opts.isCurrent ? `${opts.label} · Playing` : opts.label;
+    labelRow.textContent = !opts.isUnlocked
+      ? `${opts.label} · Locked`
+      : opts.isCurrent
+        ? `${opts.label} · Playing`
+        : opts.label;
 
     const nameEl = document.createElement('div');
     nameEl.className = 'prog-stage-name';
@@ -724,23 +831,37 @@ export class ProgressionManager {
     const right = document.createElement('div');
     right.className = 'prog-stage-meta';
 
-    const stars = document.createElement('div');
-    stars.className = 'prog-stage-stars';
-    for (let i = 1; i <= 3; i++) {
-      stars.appendChild(createStarSpan(i <= opts.record.stars));
+    if (opts.isUnlocked) {
+      const stars = document.createElement('div');
+      stars.className = 'prog-stage-stars';
+      for (let i = 1; i <= 3; i++) {
+        stars.appendChild(createStarSpan(i <= opts.record.stars));
+      }
+
+      const bestEl = document.createElement('div');
+      bestEl.className = 'prog-stage-best';
+      bestEl.textContent = opts.record.cleared
+        ? `Best ${opts.record.bestScore} · ${opts.record.fewestShots ?? '-'} shots`
+        : 'Ready to play';
+
+      right.append(stars, bestEl);
+    } else {
+      const lockBadge = document.createElement('div');
+      lockBadge.className = 'prog-lock-badge';
+      lockBadge.textContent = '🔒 LOCKED';
+
+      const reqEl = document.createElement('div');
+      reqEl.className = 'prog-stage-best';
+      reqEl.textContent = `Clear Stage ${opts.stageNumber - 1} first`;
+
+      right.append(lockBadge, reqEl);
     }
 
-    const bestEl = document.createElement('div');
-    bestEl.className = 'prog-stage-best';
-    bestEl.textContent = opts.record.cleared
-      ? `Best ${opts.record.bestScore} · ${opts.record.fewestShots ?? '-'} shots`
-      : 'Not cleared yet';
-
-    right.append(stars, bestEl);
     card.append(left, right);
 
     card.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!opts.isUnlocked) return;
       this.close();
       this.callbacks.onSelectStage(opts.stageNumber);
     });

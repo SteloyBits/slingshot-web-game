@@ -31,7 +31,8 @@ A browser 3D physics slingshot game built with **Vite**, **Three.js**, and **Rap
 8. **Stage 8 — Shutter Gallery**: Rapid Pop-Up shutters, shifting gusts, and orbiting Hazard patrols.
 9. **Stage 9 — Grandmaster's Spire**: 20% launch stub, strong gusts, and long-range compound targets up to 44 m.
 10. **Stage 10 ★★ Final Boss — Celestial Cantilever Pagoda**: 90-block, 33 m cantilever pagoda with rigid rooted sky-archway footings and fragile rooftop eaves (requires a rapid 7-shot footing barrage before strain re-stabilizes, 80% knockdown to clear).
-- **Endless Mastery Mode**: Escalating seeded procedural waves (`?endless` or via **Stages ★**).
+- **Sequential Stage Unlocking**: Stages `2–10` stay locked until every preceding stage has been cleared in order, and returning players automatically resume on their current frontier stage.
+- **Endless Mastery Mode**: Unlocks upon clearing all 10 campaign stages—escalating seeded procedural waves (`?endless` or via **Stages ★**).
 - **Skill Ranks & Slingshot Finishes**: Earn up to `30 ★` to climb from *Novice (Ashwood)* → *Marksman (Walnut)* → *Sharpshooter (Obsidian Carbon)* → *Deadeye (Gilded Ivory)* → *Grandmaster (Celestial Jade)*.
 
 ## Local Development

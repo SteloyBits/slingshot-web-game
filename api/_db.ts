@@ -121,7 +121,38 @@ export function sanitizeSaveState(raw: unknown): Record<string, unknown> | null 
     if (serialized.length > 16384) {
       return null;
     }
-    return JSON.parse(serialized) as Record<string, unknown>;
+    const clone = JSON.parse(serialized) as Record<string, unknown>;
+
+    // Enforce sequential stage unlocking on server-persisted save_state (Stage N requires 1..N-1 cleared)
+    if (typeof clone.stages === 'object' && clone.stages !== null && !Array.isArray(clone.stages)) {
+      const stages = clone.stages as Record<string, unknown>;
+      let priorAllCleared = true;
+      for (let i = 1; i <= 10; i++) {
+        const key = String(i);
+        const entry = stages[key];
+        const isObj = typeof entry === 'object' && entry !== null && !Array.isArray(entry);
+        const rec = isObj ? (entry as Record<string, unknown>) : null;
+        const cleared = Boolean(rec?.cleared) && priorAllCleared;
+        if (!cleared) {
+          priorAllCleared = false;
+          stages[key] = {
+            cleared: false,
+            stars: 0,
+            bestScore: 0,
+            fewestShots: null,
+            bestAccuracy: 0,
+            bestBullseyes: 0,
+            clearCount: 0,
+          };
+        }
+      }
+      if (!priorAllCleared) {
+        clone.bestEndlessWave = 0;
+        clone.bestEndlessScore = 0;
+      }
+    }
+
+    return clone;
   } catch {
     return null;
   }
